@@ -105,6 +105,7 @@ from deliberation import (
 from thinking import is_thinking, run_thinking, strip_thinking_trigger
 import call_trace as _call_trace
 import usage_tokens as _usage_tokens   # 사람별 LLM 토큰 · 누구의 일 자리(HWAXPortal docs/ops-dashboard OD-52 · OD-53)
+import llm_gate as _llm_gate   # 공용 GLM 의 역할별 한도 · 우선순위 관문(LLM_GATE — 기본 꺼짐, HWAXPortal docs/token-saving TS-18)
 import external_llm as _external_llm
 import vision as _vision
 import sc_gate as _sc_gate   # 자기검증 관문 — 바꿀 곳을 이번 턴 도구 결과 원문과 다시 대조한다(HWAXPortal docs/request-1030 HA-27)
@@ -1228,8 +1229,12 @@ async def lifespan(app: FastAPI):
             # 흘려 받는 호출에도 사용량을 달라고 한다(stream_options.include_usage) — 기본 꺼짐: 요청 꼴이 바뀐다(HWAXPortal docs/ops-dashboard OD-53).
             kw["stream_usage"] = True
         # 호출 추적(CALL_TRACE_URL)이 켜져 있을 때만 기록기를 붙인다 — 꺼져 있으면 그대로 돌려준다(call_trace.py). 사람별 토큰 기록기는 늘 붙는다(요청은 그대로다).
+        # 공용 GLM 관문(LLM_GATE — 꺼져 있으면 cls 그대로) — VLLM_* 길만 단다(챗 전용 서버는 주소를 따로 받는다 — 다른 자원이다)
+        if not base_url:
+            cls = _llm_gate.gated(cls)
         return _usage_tokens.instrument(_call_trace.instrument_llm(cls(**kw), _call_trace.server_label(url)))
 
+    _llm_gate.configure()   # 공용 GLM 관문의 손잡이를 기동 때 한 번 읽는다(LLM_GATE · _TOTAL · _LIMITS · _WAIT_S — llm_gate.py)
     base_t = _env_float("LLM_TEMPERATURE", 0.0)
     base_mt = _env_int("LLM_MAX_TOKENS", 0)
     base_eff = os.environ.get("LLM_REASONING_EFFORT", "")
@@ -11302,4 +11307,6 @@ def health() -> dict:
         "seat_eval": _seat_eval_health(),
         # 토큰 절감 2판 — 위임 · 절 초안 · 변환 · 결과에 묻기 스위치의 켜짐(포털 E 의 설정 배치가 '이 박스에서 꺼져 있음' 을 가른다, offload-v2 3-4)
         "offload": _offload.health(),
+        # 공용 GLM 관문 — 갈래(off · shadow · on) · 상한 · 역할별 도는 수 · 최고 · 기다림 · 넘침 · 한도였다면 기다렸을 수(HWAXPortal docs/token-saving TS-18)
+        "llm_gate": _llm_gate.health(),
     }
