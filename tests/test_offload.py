@@ -210,7 +210,7 @@ def test_켜면_도구_여섯이_오르고_인자는_계약대로다():
     props = {n: set(t.inputSchema["properties"]) for n, t in listed.items()}
     assert props == {"delegate_start": {"task", "apps", "max_steps", "max_minutes"}, "delegate_status": {"job_id", "wait_s"},
                      "delegate_result": {"job_id", "view"}, "delegate_cancel": {"job_id"},
-                     "draft_section": {"outline", "refs", "style", "target_chars"}, "llm_transform": {"instruction", "text", "ref"}}
+                     "draft_section": {"outline", "refs", "style", "target_chars"}, "llm_transform": {"instruction", "text", "ref", "call"}}
     req = {n: set(t.inputSchema.get("required") or []) for n, t in listed.items()}
     assert req == {"delegate_start": {"task"}, "delegate_status": {"job_id"}, "delegate_result": {"job_id"}, "delegate_cancel": {"job_id"},
                    "draft_section": {"outline"}, "llm_transform": {"instruction"}}
@@ -576,6 +576,41 @@ def test_변환은_ref_를_서버가_읽고_원문이_창을_넘으면_거절한
     kit.mp.setitem(a._ctx_cache, "n", 30_000)
     with pytest.raises(ValueError, match="챗 LLM 창"):
         asyncio.run(m.llm_transform(instruction="요약", text="나" * 9000, ctx=_ctx()))
+
+
+def test_변환은_call_로_서버가_도구를_불러_요약하고_원문_손잡이를_함께_준다(kit, _pin_context):
+    """R1 결과 요약(HWAXPortal docs/token-saving TS-19) — 결과 손잡이(B) 없이도 큰 결과의 요약이 선다. 숫자는 그 원문과 대조하고 원문은 돌려주지 않는다."""
+    import hashlib  # noqa: PLC0415
+    kit.llm.script = [_ai("요약 — 불량 1,234건 · 비율 12.5% · 전월 999.9건", model="qwen-x")]
+    out = asyncio.run(m.llm_transform(instruction="세 줄 요약", call={"tool": "voc_search", "args": {"q": "S26"}}, ctx=_ctx()))
+    assert out["text"].startswith("요약") and out["model"] == "qwen-x"
+    assert out["numbers"]["mismatched"] == ["999.9"], "도구 결과에 없는 수만 짚는다"
+    assert out["original"] == {"kind": "tool", "tool": "voc_search", "args": '{"q": "S26"}', "chars": len(VOC_OUT),
+                               "sha256": hashlib.sha256(VOC_OUT.encode("utf-8")).hexdigest()}
+    assert VOC_OUT in kit.llm.seen[0][1].content and VOC_OUT not in json.dumps(out, ensure_ascii=False), "원문은 이 대화로 오지 않는다"
+    assert CALLS == [("voc_search", {"q": "S26"})] and kit.seen["who"][-1] == (["연구소"], ME), "그 사람의 시야(그룹 · 신원)로 부른다"
+    CALLS.clear()
+    with pytest.raises(ValueError, match="읽기 울타리 밖"):
+        asyncio.run(m.llm_transform(instruction="요약", call={"tool": "voc_write_note", "args": {"q": "x"}}, ctx=_ctx()))
+    assert CALLS == [], "울타리 밖 쓰기 도구는 부르지 않는다"
+    for kw in ({"call": {"tool": "voc_search"}, "text": "a"}, {"call": {"tool": "voc_search"}, "ref": "r-1"}):
+        with pytest.raises(ValueError, match="하나만"):
+            asyncio.run(m.llm_transform(instruction="요약", ctx=_ctx(), **kw))
+    with pytest.raises(ValueError, match="tool, args"):
+        asyncio.run(m.llm_transform(instruction="요약", call={"args": {}}, ctx=_ctx()))
+    with pytest.raises(ValueError, match="신원"):
+        asyncio.run(m.llm_transform(instruction="요약", call={"tool": "voc_search", "args": {}}, ctx=_ctx(user="")))
+
+
+def test_변환이_ref_를_읽으면_원문_손잡이를_주고_글을_받으면_주지_않는다(kit, _pin_context):
+    import hashlib  # noqa: PLC0415
+    gw = _GwRef({"r-9": "표 원문 3.14"})
+    kit.mp.setattr(offload, "GW_TRANSPORT", httpx.MockTransport(gw.handle))
+    kit.llm.script = [_ai("| 3.14 |"), _ai("| 3.14 |")]
+    out = asyncio.run(m.llm_transform(instruction="표로", ref="r-9", ctx=_ctx()))
+    assert out["original"] == {"kind": "ref", "ref": "r-9", "chars": 9, "sha256": hashlib.sha256("표 원문 3.14".encode()).hexdigest()}
+    assert "original" not in asyncio.run(m.llm_transform(instruction="표로", text="표 원문 3.14", ctx=_ctx())), \
+        "글을 직접 준 때는 손잡이가 없다(부른 쪽이 이미 원문을 갖고 있다)"
 
 
 # ── 결과에 묻기 창구 ────────────────────────────────────────────────────────────────────────────────────────────────

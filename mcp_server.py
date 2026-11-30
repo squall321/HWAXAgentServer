@@ -2208,13 +2208,19 @@ _DR_DESC = (
     "서버가 읽어 GLM 에 싣고 이 대화로 오지 않는다. 숫자는 서버 코드가 근거와 대조해 numbers.mismatched 에 적는다(고쳐 쓰지 않는다). 동기 호출이다 — "
     "근거 · 개요가 GLM 창을 넘거나 시간 상한에 걸리면 잡으로 돌리지 않고 거절하며 줄이라고 알린다(refs 를 줄이거나 절을 나눈다).")
 _A_TF_INSTRUCTION = f"지시(최대 {offload.INSTRUCTION_MAX:,}자) — 예 '영어로 번역' · '세 줄 요약' · '표를 마크다운 표로' · '용어를 사내 표기로 통일'."
-_A_TF_TEXT = "바꿀 글 — ref 와 둘 가운데 하나만."
-_A_TF_REF = "바꿀 글의 결과 손잡이 ref — 서버가 원문을 읽는다(이 대화로 오지 않는다). text 와 둘 가운데 하나만."
+_A_TF_TEXT = "바꿀 글 — text · ref · call 가운데 하나만."
+_A_TF_REF = "바꿀 글의 결과 손잡이 ref — 서버가 원문을 읽는다(이 대화로 오지 않는다). text · ref · call 가운데 하나만."
+_A_TF_CALL = ("바꿀 글을 낼 도구 호출 {tool, args} — 서버가 그 사람의 읽기 도구로 불러 그 결과를 바꾼다(원문이 이 대화로 오지 않는다 · 결과 손잡이 없이도 "
+              "된다). 울타리는 draft_section 의 refs 와 같다 — 게이트웨이가 읽기로 확인한 내 도구만, 밖이면 부르지 않고 거절한다. text · ref · call 가운데 하나만.")
+_X_TF_CALL = {"type": "object", "additionalProperties": True, "properties": {
+    "tool": {"type": "string", "description": "읽기 도구 이름."},
+    "args": {"type": "object", "description": "그 도구의 인자."}}}
 _TF_DESC = (
     "단순 변환 — 번역 · 요약 · 표 바꾸기 · 용어 통일을 서버의 챗 LLM 이 한다 → {text, numbers, model, tokens{input, output}(서버 LLM 토큰 — 모르면 "
-    "null)}(넘치면 cut). 원문에 없는 사실 · 수치를 더하지 "
+    "null), original?}(넘치면 cut). 원문에 없는 사실 · 수치를 더하지 "
     f"않게 시키고, 숫자는 서버 코드가 원문과 대조한다. 결과는 {offload.TRANSFORM_OUT_MAX:,}자에서 자른다. 동기 호출이다 — 원문이 창을 넘으면 거절한다"
-    "(나눠 부르거나 result_ask 로 묻는다).")
+    "(나눠 부르거나 result_ask 로 묻는다). 큰 도구 결과를 요약만 받으려면 call 로 준다 — 서버가 부르고 요약만 돌려준다. 서버가 원문을 읽은 때(ref · call)는 "
+    "원문 손잡이 original{kind, ref | tool · args, chars, sha256} 이 함께 온다.")
 
 
 def _offload_caller(ctx: Context | None) -> tuple[str, list[str], str]:
@@ -2321,11 +2327,12 @@ async def draft_section(outline: Annotated[str, Field(description=_A_DR_OUTLINE)
 async def llm_transform(instruction: Annotated[str, Field(description=_A_TF_INSTRUCTION)],
                         text: Annotated[str, Field(description=_A_TF_TEXT)] = "",
                         ref: Annotated[str, Field(description=_A_TF_REF)] = "",
+                        call: Annotated[dict | None, Field(description=_A_TF_CALL, json_schema_extra=_X_TF_CALL)] = None,
                         ctx: Context | None = None) -> dict:
-    """단순 변환 — offload.transform(챗 LLM)."""
-    user, _groups, _aff = _offload_caller(ctx)
+    """단순 변환 — offload.transform(챗 LLM · call 은 그 사람의 시야로 읽는다)."""
+    user, groups, _aff = _offload_caller(ctx)
     try:
-        return await offload.transform(_need_app(), instruction=instruction, text=text, ref=ref, user=user)
+        return await offload.transform(_need_app(), instruction=instruction, text=text, ref=ref, call=call, user=user, groups=groups)
     except asyncio.TimeoutError:
         raise ValueError(f"시간 상한 {offload.SYNC_LIMIT_S:g}초에 걸렸다 — 원문을 나눠 다시 부른다") from None
 

@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -1012,19 +1013,35 @@ async def draft_section(app, *, outline: str, refs, style: str, target_chars, us
 
 
 # ── D 변환 ─────────────────────────────────────────────────────────────────────────────────────────────────────
-async def transform(app, *, instruction: str, text: str, ref: str, user: str) -> dict:
-    """D — 번역 · 요약 · 표 바꾸기 · 용어 통일을 챗 LLM 으로 → {text, numbers, model, tokens}. 결과가 길면 TRANSFORM_OUT_MAX 에서 자르고 그렇다고
-    적는다(긴 결과를 B 저장소에 두는 일은 게이트웨이 몫이다). 원문이 창을 넘으면 거절한다."""
+async def transform(app, *, instruction: str, text: str, ref: str, user: str, call=None, groups=None) -> dict:
+    """D — 번역 · 요약 · 표 바꾸기 · 용어 통일을 챗 LLM 으로 → {text, numbers, model, tokens}(+ original). 결과가 길면 TRANSFORM_OUT_MAX 에서 자르고
+    그렇다고 적는다(긴 결과를 B 저장소에 두는 일은 게이트웨이 몫이다). 원문이 창을 넘으면 거절한다.
+
+    원문은 text · ref · call 가운데 하나다. call {tool, args} 은 서버가 그 사람의 읽기 도구로 부른다 — 작성(C)의 근거와 같은 울타리(밖이면 부르지
+    않고 거절한다). 결과 손잡이(B — P4b) 없이도 큰 도구 결과의 요약이 서게 한 길이다(R1 결과 요약, HWAXPortal docs/token-saving TS-19). 서버가 원문을
+    읽은 때(ref · call)는 원문 손잡이 original {kind, ref | tool · args, chars, sha256} 을 함께 준다 — 원문은 이 대화로 오지 않지만 무엇을 읽었는지
+    가리키고(같은 call 을 다시 부르면 원문을 받는다 · sha256 으로 그 사이 바뀌었는지 안다), 숫자는 코드가 그 원문과 대조한다."""
     usage_tokens.tag(user=user, kind=USAGE_KIND)
     instruction = str(instruction or "").strip()
     if not instruction:
         raise OffloadError("instruction 이 비었다")
     if len(instruction) > INSTRUCTION_MAX:
         raise TooLarge(f"instruction 이 {len(instruction):,}자다 — {INSTRUCTION_MAX:,}자 안으로")
-    has_text, has_ref = bool(str(text or "")), bool(str(ref or "").strip())
-    if has_text == has_ref:
-        raise OffloadError("text 와 ref 가운데 하나만 준다")
-    src = str(text) if has_text else await read_ref(app, ref, user)
+    has_text, has_ref, has_call = bool(str(text or "")), bool(str(ref or "").strip()), call is not None
+    if has_text + has_ref + has_call != 1:
+        raise OffloadError("text · ref · call 가운데 하나만 준다")
+    original = None
+    if has_text:
+        src = str(text)
+    else:
+        if has_call and not (isinstance(call, dict) and isinstance(call.get("tool"), str) and call["tool"].strip()):
+            raise OffloadError("call 은 {tool, args} 다")
+        (row,) = await _gather_sources(app, [call if has_call else ref], user, list(groups or []))
+        if not row["ok"]:
+            raise OffloadError(row.get("error") or "원문을 읽지 못했다")
+        src = row["text"]
+        original = {k: row[k] for k in ("kind", "ref", "tool", "args", "chars") if k in row}
+        original["sha256"] = hashlib.sha256(src.encode("utf-8")).hexdigest()
     from langchain_core.messages import HumanMessage, SystemMessage  # noqa: PLC0415
     llm, tok = await _maybe(_chat_llm(app))
     try:
@@ -1046,6 +1063,8 @@ async def transform(app, *, instruction: str, text: str, ref: str, user: str) ->
         raise OffloadError("LLM 이 빈 글을 냈다")
     shown, cut = _cut(out_text, TRANSFORM_OUT_MAX)
     out = {"text": shown, "numbers": numbers(out_text, src + "\n" + instruction), "model": _model_of(msg, llm), "tokens": _usage([msg])}
+    if original is not None:
+        out["original"] = original
     if cut:
         out["cut"] = f"결과를 {cut}에서 잘랐다 — 원문을 나눠 다시 부른다"
     return out
