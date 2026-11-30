@@ -273,6 +273,8 @@ def test_W3_실제_경로_턴을_가로질러_첫_시스템_메시지가_바이�
 
 # ── W-2 — 캡 없는 길의 도구 설명 예산 손잡이(기본값은 그대로) ───────────────────────────────────────────────────────────────
 def test_W2_예산_손잡이를_주면_그_값이고_비면_창의_45퍼센트다(monkeypatch):
+    # 종전 길(목적 예산을 끈 박스)의 규칙 — 기본(on)은 목적 예산(CHAT_PURPOSE_BUDGET > CHAT_TOOL_SCHEMA_BUDGET > 40,000)이다(MM-16, 사용자 결정 12-01)
+    monkeypatch.setattr(a, "CHAT_TOOL_PURPOSE", "shadow")
     monkeypatch.setattr(a, "TOOL_MAX", 0)
     monkeypatch.setattr(a, "_model_context_tokens", lambda: 200_000)
     seen = {}
@@ -284,7 +286,7 @@ def test_W2_예산_손잡이를_주면_그_값이고_비면_창의_45퍼센트�
     tools = [_ST(name=f"t{i}", description="d", coroutine=lambda **_k: None, args_schema={"type": "object", "properties": {}})
              for i in range(3)]
     a._select_tools(tools, "질문")
-    assert seen["budget"] == 90_000, "비면 종전대로 창의 45%(결정 D-3)"
+    assert seen["budget"] == 90_000, "종전 길에서 비면 창의 45%(결정 D-3)"
     monkeypatch.setattr(a, "CHAT_TOOL_SCHEMA_BUDGET", 30_000)
     a._select_tools(tools, "질문")
     assert seen["budget"] == 30_000

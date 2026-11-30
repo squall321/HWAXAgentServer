@@ -4,7 +4,7 @@
 입구 · 단계를 먼저 묶는다. 기본값을 바꾸는 순위 변화라 그림자로 먼저 잰다.
 
   · 표 읽기 · 목적 고르기는 게이트웨이 search_tools 목적 층과 같은 규칙이다(트리거 조각이 모두 빈칸 뺀 질의에 들면 · 점수 · 덮음).
-  · 손잡이를 끄면(off) 묶음이 종전 길과 같고 목적 셈을 하지 않는다. 그림자(shadow — 기본)도 묶음은 종전과 같다.
+  · 손잡이를 끄면(off) 묶음이 종전 길과 같고 목적 셈을 하지 않는다. 그림자(shadow)도 묶음은 종전과 같다. 기본은 on 이다(사용자 결정 12-01 — MM-16).
   · 그림자 셈이 맞다 — 지금 묶음의 수 · 토큰이 실제 묶음과 같고, 목적 예산 수 · 토큰이 on 으로 묶었을 때와 같다. 절단 기록(_TOOL_CUT)을 건드리지 않는다.
   · on 은 입구 · 단계를 먼저 묶고 절대 예산을 지킨다(창의 45% 를 넘지 않는다). 캡 길은 캡을 지킨다.
   · 좌석 그림자는 좌석 도구를 바꾸지 않고 리스크 심사는 셈하지 않는다. 울타리 밖 목적 단계를 센다.
@@ -380,6 +380,12 @@ def test_루틴_그림자는_단계_제목과_할_일로_고르고_실패는_삼
     monkeypatch.setattr(app, "_purpose_bind_count", lambda *_a: (_ for _ in ()).throw(RuntimeError("셈 실패")))
     assert routine._purpose_shadow({"id": "s2", "title": "x"}, tools) is None
     assert routine.purpose_health()["errors"] == 1 and routine.purpose_health()["runs"] == 1
+
+
+def test_손잡이_기본은_on_이다():
+    """기본값이 on 이다(사용자 결정 12-01 — HWAXPortal docs/mcp-modernize MM-16, request-1029 D-3 를 기본에서 물림). conftest 가 환경을 지우므로
+    import 때 읽은 값이 곧 기본값이다. 되돌리기는 .env 의 CHAT_TOOL_PURPOSE=shadow."""
+    assert 'os.environ.get("CHAT_TOOL_PURPOSE"), ("off", "shadow", "on"), "on")' in open(app.__file__, encoding="utf-8").read()
 
 
 def test_on_도_health_에_셈을_남긴다(monkeypatch):

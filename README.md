@@ -1106,9 +1106,12 @@ message first, then the last two user messages one by one — and binds their en
 picks (`first`). Without a tool cap the budget is absolute instead of 45% of the window: `CHAT_PURPOSE_BUDGET` >
 `CHAT_TOOL_SCHEMA_BUDGET` > 40,000, never above 45% of the window. The capped path keeps `TOOL_MAX` / `TOOL_SCHEMA_BUDGET`;
 only entries are protected from the core reservation. `CHAT_TOOL_PURPOSE` — `off` (old path, no purpose work) · `shadow`
-(default — binds the old way, computes the purpose bundle in the same turn without new embedding calls or `tool_cut`
-changes, logs `[agent] purpose shadow: …`, fills `/health purpose.chat`) · `on` (binds the purpose bundle and fills the same
-`/health purpose.chat` counts; the old-path fields `entry_missing_now` · `avg_tokens_now` are null). Seats (`DELIB_SEAT_PURPOSE`), delegation
+(binds the old way, computes the purpose bundle in the same turn without new embedding calls or `tool_cut` changes, logs
+`[agent] purpose shadow: …`, fills `/health purpose.chat`) · `on` (default since 2026-12-01 — binds the purpose bundle and
+fills the same `/health purpose.chat` counts; the old-path fields `entry_missing_now` · `avg_tokens_now` are null). The
+default moved to `on` by user decision on the dev measurement (missed entries 2/10 → 0, tokens −55% Qwen · −88% Claude);
+this retires request-1029 D-3 (45 % of the window, full binding on a 1M window) as the default — portal
+docs/mcp-modernize MM-16. Set `CHAT_TOOL_PURPOSE=shadow` to go back. Seats (`DELIB_SEAT_PURPOSE`), delegation
 (`OFFLOAD_PURPOSE`) and routine steps (`ROUTINE_PURPOSE`) have shadow-only knobs (`off` · `shadow`, default `shadow`): they
 never change bound tools, the seat fence (`_FREE_ALLOW`) or results, and risk review is not counted (D-18). Shadow costs
 about 40 ms per chat turn at 2,400 tools.

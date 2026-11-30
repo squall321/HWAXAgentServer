@@ -3493,10 +3493,11 @@ def _select_tools(tools: list, query: str = "", pinned: list[str] | None = None,
 # 게이트웨이 목적 묶음 표(/tools-map purposes)로 턴의 목적 1 ~ 3개를 고르고(게이트웨이 search_tools 목적 층과 같은 규칙 — purposes.match), 그 목적의
 # 입구 · 단계를 콕 집은 것 바로 뒤에 묶는다. 무캡 길(TOOL_MAX=0 — cae00)의 예산은 창의 45% 가 아니라 절대 예산(_purpose_budget)이다 — 창이 1M 인
 # Claude 턴은 45% 가 약 42만 토큰이라 도구 약 1,000개를 한 호출에 싣는다(2,000개 규모 — docs/mcp-modernize/audit/consumers.md 4절).
-# 손잡이 CHAT_TOOL_PURPOSE — off(종전 그대로 · 목적 셈이 없다) · shadow(기본 — 종전 그대로 묶고, 목적 예산이었으면 무엇을 묶었을지 같은 턴에 셈해 로그
-# 한 줄 · /health purpose.chat 에 적는다) · on(목적 예산으로 묶고 같은 칸에 적는다 — _purpose_on_note). 기본값을 바꾸는 순위 변화라 cae00 그림자 수를 보고 켠다(PLAN §3) —
-# 켜면 1M 창의 전량 바인딩(request-1029 D-3)을 뒤집는다.
-CHAT_TOOL_PURPOSE = _purposes.mode(os.environ.get("CHAT_TOOL_PURPOSE"), ("off", "shadow", "on"), "shadow")
+# 손잡이 CHAT_TOOL_PURPOSE — off(종전 그대로 · 목적 셈이 없다) · shadow(종전 그대로 묶고, 목적 예산이었으면 무엇을 묶었을지 같은 턴에 셈해 로그 한 줄 ·
+# /health purpose.chat 에 적는다) · on(기본 — 목적 예산으로 묶고 같은 칸에 적는다, _purpose_on_note). 처음엔 cae00 그림자 수를 보고 켜려 했으나 사용자 결정
+# 12-01 로 기본을 on 으로 했다(dev 11-27 — 입구 놓침 2/10 → 0 · Qwen 토큰 −55% · Claude −88%). 이로써 request-1029 D-3(창의 45% 무캡 예산 · 1M 창 전량 바인딩)이
+# 기본에서 물러난다 — HWAXPortal docs/mcp-modernize MM-16. 되돌리기는 .env 의 CHAT_TOOL_PURPOSE=shadow 한 줄.
+CHAT_TOOL_PURPOSE = _purposes.mode(os.environ.get("CHAT_TOOL_PURPOSE"), ("off", "shadow", "on"), "on")
 # 목적 예산(추정 토큰). 비거나 0 이면 CHAT_TOOL_SCHEMA_BUDGET, 그것도 비면 _PURPOSE_BUDGET_DEFAULT. 창의 45%(종전 무캡 예산)보다 크게는 잡지 않는다 —
 # 작은 창에서 목적 예산이 종전보다 많이 싣는 일은 없다. 그림자 동안 이 값만 바꿔 A/B 를 잴 수 있다(지금 길의 CHAT_TOOL_SCHEMA_BUDGET 은 그대로).
 CHAT_PURPOSE_BUDGET = _env_int("CHAT_PURPOSE_BUDGET", 0)
@@ -3614,8 +3615,8 @@ def _purpose_shadow(tools: list, now: list, hits: list, src: int, query: str, pi
 
 
 def _select_tools_purposed(tools: list, query: str, pinned, first, core_names, prefer, purpose_q: tuple = ()) -> list:
-    """챗 도구 묶기의 목적 갈래 — 손잡이 CHAT_TOOL_PURPOSE(HWAXPortal docs/mcp-modernize M3 · MM-16). shadow(기본)는 종전 길(_select_tools(_plain=True))로 묶고 목적 예산
-    셈을 곁에 적으며(_purpose_shadow), on 은 목적 예산(_select_purpose)으로 묶고 셈을 적는다(_purpose_on_note). off 는 여기 오지 않는다(_select_tools 가 종전 길로 바로 간다). purpose_q 는
+    """챗 도구 묶기의 목적 갈래 — 손잡이 CHAT_TOOL_PURPOSE(HWAXPortal docs/mcp-modernize M3 · MM-16). shadow 는 종전 길(_select_tools(_plain=True))로 묶고 목적 예산
+    셈을 곁에 적으며(_purpose_shadow), on(기본 — MM-16)은 목적 예산(_select_purpose)으로 묶고 셈을 적는다(_purpose_on_note). off 는 여기 오지 않는다(_select_tools 가 종전 길로 바로 간다). purpose_q 는
     목적을 고를 글들(이번 발화 → 앞 사람 발화 차례 — purposes.match_first) — 비면 이 턴의 문맥 변수(_turn_purpose_q), 그것도 비면 query 하나다."""
     try:
         hits, src = _chat_purpose_hits(tools, tuple(purpose_q or ()) or _turn_purpose_q.get() or (query,))

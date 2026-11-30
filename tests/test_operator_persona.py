@@ -621,7 +621,9 @@ def test_캡이_없어도_스키마_총량_상한이_있다(monkeypatch):
 
 
 def test_큰_창에서는_전량_바인딩이_유지된다(monkeypatch):
-    """cae00 의 전량 바인딩은 의도된 선택이다 — env 상한을 쓰면 그게 깨진다."""
+    """종전 길(목적 예산을 끈 박스 — CHAT_TOOL_PURPOSE=shadow · off)의 큰 창 전량 바인딩은 의도된 선택이다 — env 상한을 쓰면 그게 깨진다.
+    기본(on — 사용자 결정 12-01 · HWAXPortal docs/mcp-modernize MM-16)은 목적 예산으로 묶는다."""
+    monkeypatch.setattr(a, "CHAT_TOOL_PURPOSE", "shadow")
     monkeypatch.setattr(a, "TOOL_MAX", 0)
     monkeypatch.setattr(a, "_model_context_tokens", lambda: 1048576)
     monkeypatch.setattr(a, "TOOL_SCHEMA_BUDGET", 40000)              # env 는 훨씬 작다
