@@ -1107,7 +1107,8 @@ picks (`first`). Without a tool cap the budget is absolute instead of 45% of the
 `CHAT_TOOL_SCHEMA_BUDGET` > 40,000, never above 45% of the window. The capped path keeps `TOOL_MAX` / `TOOL_SCHEMA_BUDGET`;
 only entries are protected from the core reservation. `CHAT_TOOL_PURPOSE` — `off` (old path, no purpose work) · `shadow`
 (default — binds the old way, computes the purpose bundle in the same turn without new embedding calls or `tool_cut`
-changes, logs `[agent] purpose shadow: …`, fills `/health purpose.chat`) · `on`. Seats (`DELIB_SEAT_PURPOSE`), delegation
+changes, logs `[agent] purpose shadow: …`, fills `/health purpose.chat`) · `on` (binds the purpose bundle and fills the same
+`/health purpose.chat` counts; the old-path fields `entry_missing_now` · `avg_tokens_now` are null). Seats (`DELIB_SEAT_PURPOSE`), delegation
 (`OFFLOAD_PURPOSE`) and routine steps (`ROUTINE_PURPOSE`) have shadow-only knobs (`off` · `shadow`, default `shadow`): they
 never change bound tools, the seat fence (`_FREE_ALLOW`) or results, and risk review is not counted (D-18). Shadow costs
 about 40 ms per chat turn at 2,400 tools.

@@ -3494,7 +3494,8 @@ def _select_tools(tools: list, query: str = "", pinned: list[str] | None = None,
 # 입구 · 단계를 콕 집은 것 바로 뒤에 묶는다. 무캡 길(TOOL_MAX=0 — cae00)의 예산은 창의 45% 가 아니라 절대 예산(_purpose_budget)이다 — 창이 1M 인
 # Claude 턴은 45% 가 약 42만 토큰이라 도구 약 1,000개를 한 호출에 싣는다(2,000개 규모 — docs/mcp-modernize/audit/consumers.md 4절).
 # 손잡이 CHAT_TOOL_PURPOSE — off(종전 그대로 · 목적 셈이 없다) · shadow(기본 — 종전 그대로 묶고, 목적 예산이었으면 무엇을 묶었을지 같은 턴에 셈해 로그
-# 한 줄 · /health purpose.chat 에 적는다) · on(목적 예산으로 묶는다). 기본값을 바꾸는 순위 변화라 cae00 그림자 수를 보고 켠다(PLAN §3).
+# 한 줄 · /health purpose.chat 에 적는다) · on(목적 예산으로 묶고 같은 칸에 적는다 — _purpose_on_note). 기본값을 바꾸는 순위 변화라 cae00 그림자 수를 보고 켠다(PLAN §3) —
+# 켜면 1M 창의 전량 바인딩(request-1029 D-3)을 뒤집는다.
 CHAT_TOOL_PURPOSE = _purposes.mode(os.environ.get("CHAT_TOOL_PURPOSE"), ("off", "shadow", "on"), "shadow")
 # 목적 예산(추정 토큰). 비거나 0 이면 CHAT_TOOL_SCHEMA_BUDGET, 그것도 비면 _PURPOSE_BUDGET_DEFAULT. 창의 45%(종전 무캡 예산)보다 크게는 잡지 않는다 —
 # 작은 창에서 목적 예산이 종전보다 많이 싣는 일은 없다. 그림자 동안 이 값만 바꿔 A/B 를 잴 수 있다(지금 길의 CHAT_TOOL_SCHEMA_BUDGET 은 그대로).
@@ -3613,8 +3614,8 @@ def _purpose_shadow(tools: list, now: list, hits: list, src: int, query: str, pi
 
 
 def _select_tools_purposed(tools: list, query: str, pinned, first, core_names, prefer, purpose_q: tuple = ()) -> list:
-    """챗 도구 묶기의 목적 갈래 — 손잡이 CHAT_TOOL_PURPOSE(HWAXPortal docs/mcp-modernize M3). shadow(기본)는 종전 길(_select_tools(_plain=True))로 묶고 목적 예산
-    셈을 곁에 적으며(_purpose_shadow), on 은 목적 예산(_select_purpose)으로 묶는다. off 는 여기 오지 않는다(_select_tools 가 종전 길로 바로 간다). purpose_q 는
+    """챗 도구 묶기의 목적 갈래 — 손잡이 CHAT_TOOL_PURPOSE(HWAXPortal docs/mcp-modernize M3 · MM-16). shadow(기본)는 종전 길(_select_tools(_plain=True))로 묶고 목적 예산
+    셈을 곁에 적으며(_purpose_shadow), on 은 목적 예산(_select_purpose)으로 묶고 셈을 적는다(_purpose_on_note). off 는 여기 오지 않는다(_select_tools 가 종전 길로 바로 간다). purpose_q 는
     목적을 고를 글들(이번 발화 → 앞 사람 발화 차례 — purposes.match_first) — 비면 이 턴의 문맥 변수(_turn_purpose_q), 그것도 비면 query 하나다."""
     try:
         hits, src = _chat_purpose_hits(tools, tuple(purpose_q or ()) or _turn_purpose_q.get() or (query,))
@@ -3622,10 +3623,35 @@ def _select_tools_purposed(tools: list, query: str, pinned, first, core_names, p
         print(f"[agent] 목적을 고르지 못했다: {exc!r}"[:300])
         hits, src = [], -1
     if CHAT_TOOL_PURPOSE == "on":
-        return _select_purpose(tools, query, pinned, first, core_names, prefer, hits)[0]
+        kept = _select_purpose(tools, query, pinned, first, core_names, prefer, hits)[0]
+        _purpose_on_note(tools, kept, hits, src)
+        return kept
     kept = _select_tools(tools, query, pinned, first, core_names, prefer, _plain=True)
     _purpose_shadow(tools, kept, hits, src, query, pinned, first, core_names, prefer)
     return kept
+
+
+def _purpose_on_note(tools: list, kept: list, hits: list, src: int) -> None:
+    """on 의 셈 — 목적 예산으로 실제 묶은 것을 /health purpose.chat 에 그림자와 같은 칸으로 적는다(턴 · 목적이 맞은 턴 · 입구를 놓친 턴 · 묶은 토큰).
+    종전 묶음은 셈하지 않으므로 '지금' 쪽 칸(tokens_now · entry_missing_now)은 늘지 않는다 — /health 는 on 이면 그 평균을 내지 않는다. 실패는 삼킨다."""
+    try:
+        names = [getattr(t, "name", "") for t in kept]
+        cmp = _purposes.compare(names, names, hits)
+        tok = sum(_tool_schema_cost(t) for t in kept)
+        S = _PURPOSE_CHAT
+        S["turns"] += 1
+        S["tokens_purpose"] += tok
+        if hits:
+            S["matched"] += 1
+            S["entry_missing_purpose"] += int(cmp["entries_purpose"] < cmp["entries"])
+        S["last"] = {"at": _now_iso(), "pool": len(tools), "purposes": _purposes.brief(hits),
+                     "src": "message" if src == 0 else ("history" if src > 0 else None),
+                     "purpose": cmp["purpose"], "entries": cmp["entries"], "entries_purpose": cmp["entries_purpose"],
+                     "steps": cmp["steps"], "steps_purpose": cmp["steps_purpose"], "tokens_purpose": tok,
+                     "budget_purpose": _purpose_budget(), "path": "cap" if (TOOL_MAX > 0 and len(tools) > TOOL_MAX) else "nocap"}
+    except Exception as exc:  # noqa: BLE001 — 셈이 챗을 막지 않는다
+        _PURPOSE_CHAT["errors"] += 1
+        _PURPOSE_CHAT["error"] = f"{type(exc).__name__}: {exc}"[:200]
 
 
 def _purpose_bind_count(tools: list, text: str) -> dict:
@@ -3654,9 +3680,10 @@ def _purpose_health() -> dict:
         out["chat"] = {"mode": CHAT_TOOL_PURPOSE, "path": "cap" if TOOL_MAX > 0 else "nocap", "budget": _purpose_budget(),
                        "budget_knob": ("CHAT_PURPOSE_BUDGET" if CHAT_PURPOSE_BUDGET > 0 else
                                        "CHAT_TOOL_SCHEMA_BUDGET" if CHAT_TOOL_SCHEMA_BUDGET > 0 else "default"),
-                       "turns": n, "matched": S["matched"], "entry_missing_now": S["entry_missing_now"],
+                       "turns": n, "matched": S["matched"],
+                       "entry_missing_now": S["entry_missing_now"] if CHAT_TOOL_PURPOSE == "shadow" else None,
                        "entry_missing_purpose": S["entry_missing_purpose"],
-                       "avg_tokens_now": round(S["tokens_now"] / n) if n else None,
+                       "avg_tokens_now": round(S["tokens_now"] / n) if n and CHAT_TOOL_PURPOSE == "shadow" else None,
                        "avg_tokens_purpose": round(S["tokens_purpose"] / n) if n else None,
                        "errors": S["errors"], "error": S["error"], "last": S["last"]}
     except Exception as exc:  # noqa: BLE001 — /health 는 늘 답한다

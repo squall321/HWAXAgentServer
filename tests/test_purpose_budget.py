@@ -158,6 +158,7 @@ def test_그림자는_묶음을_바꾸지_않고_셈이_맞다(monkeypatch, cap,
     rec = app._PURPOSE_CHAT["last"]
     assert rec["purposes"][0]["key"] == "drop-prep" and rec["src"] == "message"
     assert rec["now"] == len(got) and rec["tokens_now"] == sum(app._tool_schema_cost(t) for t in got)
+    assert app._PURPOSE_CHAT["turns"] == 1 and app._PURPOSE_CHAT["matched"] == 1
     # 목적 예산 셈은 on 으로 묶은 것과 같다(같은 어휘 순위)
     monkeypatch.setattr(app, "CHAT_TOOL_PURPOSE", "on")
     on = app._select_tools(pool, q)
@@ -166,7 +167,7 @@ def test_그림자는_묶음을_바꾸지_않고_셈이_맞다(monkeypatch, cap,
     ents = P.entries(hits)
     assert rec["entries"] == len(ents) and rec["entries_now"] == sum(1 for n in ents if n in plain)
     assert rec["entries_purpose"] == len(ents) == sum(1 for n in ents if n in _names(on))
-    assert app._PURPOSE_CHAT["turns"] == 1 and app._PURPOSE_CHAT["matched"] == 1
+    assert app._PURPOSE_CHAT["turns"] == 2 and app._PURPOSE_CHAT["matched"] == 2, "on 도 셈을 남긴다(_purpose_on_note)"
     assert "[agent] purpose shadow: 목적 drop-prep" in capsys.readouterr().out
 
 
@@ -379,3 +380,19 @@ def test_루틴_그림자는_단계_제목과_할_일로_고르고_실패는_삼
     monkeypatch.setattr(app, "_purpose_bind_count", lambda *_a: (_ for _ in ()).throw(RuntimeError("셈 실패")))
     assert routine._purpose_shadow({"id": "s2", "title": "x"}, tools) is None
     assert routine.purpose_health()["errors"] == 1 and routine.purpose_health()["runs"] == 1
+
+
+def test_on_도_health_에_셈을_남긴다(monkeypatch):
+    """on 으로 묶어도 /health purpose.chat 에 턴 · 목적이 맞은 턴 · 입구 · 묶은 토큰이 남는다 — 켠 뒤 효과를 cae00 이 숫자로 본다.
+    종전 묶음은 셈하지 않으므로 '지금' 쪽 평균 · 입구 놓침은 null 이다."""
+    monkeypatch.setattr(app, "CHAT_TOOL_PURPOSE", "on")
+    monkeypatch.setattr(app, "TOOL_MAX", 0)
+    app._ctx_cache["n"] = 936_000
+    kept = app._select_tools(_pool(), "설계 리스크 심사 진행해줘")
+    h = app._purpose_health()
+    c = h["chat"]
+    assert c["mode"] == "on" and c["turns"] == 1 and c["matched"] == 1 and c["entry_missing_purpose"] == 0
+    assert c["entry_missing_now"] is None and c["avg_tokens_now"] is None
+    assert c["avg_tokens_purpose"] == sum(app._tool_schema_cost(t) for t in kept)
+    assert c["last"]["purposes"][0]["key"] == "design-risk-review" and c["last"]["entries_purpose"] == c["last"]["entries"]
+    assert "@" not in json.dumps(h, ensure_ascii=False), "무인증 칸 — 사람 · 질의를 싣지 않는다"
