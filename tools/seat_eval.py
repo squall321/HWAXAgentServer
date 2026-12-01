@@ -14,9 +14,11 @@ H · N 의 질문 글은 박스 밖으로 나가지 않는다 — 결과 파일 
   실행:
     python -m tools.seat_eval run --sets <dir> [--only A,P,C,H,N,T] [--layers rec,discover,summon,screen] [--run <id>]
                                   [--split test|dev|all] [--url http://127.0.0.1:9009] [--batch 20] [--limit N] [--by <표시자>]
+                                  [--onto rank,shadow]
     python -m tools.seat_eval bands <B0(끈 쪽) 결과 자리> [--force]   # 질의마다 어휘 칸을 한 번 정해 <평가셋>/bands.json 에(L3)
     python -m tools.seat_eval report <결과 자리> [--split test|dev|all]
     python -m tools.seat_eval compare <끈 쪽 결과 자리> <켠 쪽 결과 자리> [--split test|dev]
+    python -m tools.seat_eval onto <결과 자리> [--split test|dev|all]          # --onto 로 돈 결과를 끈 쪽과 나란히 다시 낸다
 공유 비밀은 에이전트 서버의 MCP 설정(MCP_CONFIG, 없으면 리포의 mcp_servers.json)의 게이트웨이 Authorization 을 읽는다 — 사람이 옮겨 적지 않는다.
 
 어휘 칸(L3) — 정답의 desc_match 는 추천 40 안에서만 보인다. 실행마다 칸을 셈하면 켠 쪽이 정답을 40 안으로 올린 질의가 칸을 옮겨 두 쪽이 다른
@@ -24,6 +26,15 @@ H · N 의 질문 글은 박스 밖으로 나가지 않는다 — 결과 파일 
 report · compare 가 그것을 쓴다. 적힌 것이 없으면 compare 는 끈 쪽의 칸을, report 는 그 실행의 칸을 쓴다(보고에 출처를 적는다).
 도구 실패(창구의 겹마다 tool_error — 예외 · 실패 글 · 추천 폴백)는 틀린 답이 아니다 — 그 겹의 지표와 짝 비교의 분모에서 빼고 guard.errors ·
 dropped 로 센다. 띵킹 지연은 그 질의의 첫 추천 호출(summon.first)과 다시 부른 것을 따로 낸다.
+
+온톨로지 갈래(--onto — HWAXPortal docs/expert-ontology O0b · 관문 G-EO2). 주지 않으면 실행 · 결과 · 보고가 종전 그대로다. 주면 묶음마다 끈 쪽
+(종전 요청 그대로 — 결과도 종전 자리)을 보낸 바로 뒤에 같은 질의를 갈래마다 보낸다 — 같은 때 · 같은 풀에서 견준다(L8).
+  rank      AIDataHub 가 덧점을 얹은 순위(SEAT_ONTO=rank 의 자리 그대로 — 겹도 끈 쪽과 같다). 결과는 <결과 자리>/onto-rank/
+  shadow    rec 겹만 — 순위는 끈 쪽과 같고 줄마다 덧점이 실린다. 결과는 <결과 자리>/onto-shadow/. 보고는 이것으로 위 40명만 덧점으로 다시
+            줄 세운 순위(re40 — 박스 그림자 기록의 '들고 나는 전문가' 와 같은 셈)를 함께 낸다. 40 밖은 모른다 — 40 밖에서 올라오는 몫은 rank 다
+갈래는 첫 추천을 재는 묶음(A · C · H · N)에만 간다 — P(위임 홉)는 실제 띵킹도 신호를 넘기지 않고, T 는 추천을 부르지 않는다. 보고는
+<결과 자리>/onto.json — 갈래마다 끈 쪽과 짝 비교(같은 지표 · McNemar · 갈래 · 어휘 칸)와 신호가 닿은 몫(객체가 풀린 질의 · 신호 받은 줄 ·
+정답이 신호를 받았나 · 판정 후보). 켠 갈래의 띵킹 지연은 같은 질의를 끈 쪽이 먼저 보낸 뒤라 '다시 부른' 칸에 선다 — 지연은 갈래로 견주지 않는다.
 """
 from __future__ import annotations
 
@@ -50,6 +61,22 @@ DEPENDS = {"screen": ("summon",), "judge": ("summon", "screen"), "counter": ("di
 LAYERS_OF = {"A": ["rec", "discover", "summon", "screen"], "C": ["rec"], "P": ["summon"], "H": ["rec", "discover", "summon", "screen"],
              "N": ["rec", "discover", "summon", "screen"], "T": ["tools"]}
 LLM = ("judge", "counter", "axes")
+ONTO_ARMS = ("rank", "shadow")          # 온톨로지 갈래 — 끈 쪽(off)은 늘 종전 그대로 돈다
+ONTO_SETS = ("A", "C", "H", "N")        # 첫 추천을 재는 묶음만(P 위임 홉 · T 도구 겹은 신호가 닿지 않는 자리)
+
+
+def arm_dir(d: Path, arm: str) -> Path:
+    """갈래의 결과 자리 — 끈 쪽 결과 자리 아래 onto-<갈래>/(그 안의 run.json 에 arm 이 적힌다)."""
+    return d / f"onto-{arm}"
+
+
+def arm_layers(name: str, lay: list, arm: str) -> list:
+    """갈래가 그 묶음에 보낼 겹 — 빈 목록이면 보내지 않는다. rank 는 끈 쪽과 같은 겹, shadow 는 rec 만(창구가 그 밖을 거절한다)."""
+    if name not in ONTO_SETS:
+        return []
+    if arm == "shadow":
+        return ["rec"] if "rec" in lay else []
+    return list(lay)
 
 
 def dom_of(key: str) -> str:
@@ -128,13 +155,25 @@ def load_set(name: str, sets: Path | None, by: str | None = None) -> list[dict]:
     return out
 
 
+def _write_results(out: Path, name: str, res: list, vers: list) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / f"{name}.results.jsonl", "w", encoding="utf-8") as f:
+        for r in res:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    (out / f"{name}.version.json").write_text(json.dumps(vers, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def run(url: str, auth: str, name: str, rows: list[dict], *, layers: list | None, run_id: str, batch: int, out: Path,
-        concurrency: int = 2) -> list[dict]:
-    """묶음 하나를 나눠 보내고 결과(qid · 겹 · 판 지문 — 질문 글 없이)를 out/<묶음>.results.jsonl 에 둔다."""
+        concurrency: int = 2, onto: tuple = ()) -> list[dict]:
+    """묶음 하나를 나눠 보내고 결과(qid · 겹 · 판 지문 — 질문 글 없이)를 out/<묶음>.results.jsonl 에 둔다.
+    onto(갈래 — rank · shadow)를 주면 묶음마다 끈 쪽 바로 뒤에 같은 질의를 갈래마다 보내 out/onto-<갈래>/ 에 둔다. 끈 쪽 요청은 종전 그대로다."""
     lay = layers or LAYERS_OF[name]
     body_extra = {"summon_k": 3} if name == "P" else {}
     out.mkdir(parents=True, exist_ok=True)
     res, vers = [], []
+    arms = [(a, arm_layers(name, lay, a)) for a in onto]
+    arms = [(a, al) for a, al in arms if al]
+    side: dict = {a: ([], []) for a, _al in arms}
     for i in range(0, len(rows), batch):
         chunk = rows[i:i + batch]
         items = [{"qid": r["qid"], "q": r.get("q") or "", **({"expert": r["expert"]} if r.get("expert") else {})} for r in chunk]
@@ -146,10 +185,20 @@ def run(url: str, auth: str, name: str, rows: list[dict], *, layers: list | None
         vers.append(got.get("version") or {})
         res += got.get("items") or []
         print(f"  {name} {min(i + batch, len(rows))}/{len(rows)} · {time.time() - t0:.1f}초 · 부른 도구 {got.get('calls')}", flush=True)
-    with open(out / f"{name}.results.jsonl", "w", encoding="utf-8") as f:
-        for r in res:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    (out / f"{name}.version.json").write_text(json.dumps(vers, ensure_ascii=False, indent=1), encoding="utf-8")
+        for a, al in arms:
+            t1 = time.time()
+            g = call(url, auth, {"items": items, "layers": al, "run": f"{run_id}-{name}-onto-{a}", "concurrency": concurrency,
+                                 "onto": a})
+            if not g.get("read_only", False):
+                raise RuntimeError(f"창구가 읽기 도구 밖을 부르려 했다(onto={a}) — 막은 이름 {g.get('blocked')} · 부른 도구 {g.get('calls')}")
+            if g.get("onto") != a:
+                raise RuntimeError(f"창구가 onto={a} 를 받지 않았다 — 에이전트 서버를 이 판으로 받아 다시 띄운다")
+            side[a][1].append(g.get("version") or {})
+            side[a][0].extend(g.get("items") or [])
+            print(f"    └ onto={a} · {time.time() - t1:.1f}초 · 부른 도구 {g.get('calls')}", flush=True)
+    _write_results(out, name, res, vers)
+    for a, (r_a, v_a) in side.items():
+        _write_results(arm_dir(out, a), name, r_a, v_a)
     return res
 
 
@@ -294,6 +343,8 @@ def band_for(row: dict, res: dict | None, fixed: dict | None) -> tuple[str, str]
 def write_bands(d: Path, force: bool = False) -> tuple[Path, int, int]:
     """B0(끈 쪽) 결과 자리 → <평가셋>/bands.json. 이미 적힌 질의는 다시 쓰지 않는다(force 가 아니면) — 칸은 질의 · 정답의 성질로 한 번만 정한다."""
     meta = json.loads((d / "run.json").read_text(encoding="utf-8")) if (d / "run.json").is_file() else {}
+    if meta.get("arm"):
+        raise SystemExit(f"이 결과 자리는 온톨로지 갈래(onto={meta['arm']})다 — 어휘 칸은 끈 쪽(B0) 결과로만 정한다(L3). 부모 자리를 준다")
     if not meta.get("sets"):
         raise SystemExit("이 결과 자리는 --sets 없이 돌았다 — 칸을 적을 평가셋 자리가 없다")
     sets = Path(meta["sets"])
@@ -667,6 +718,146 @@ def compare(d0: Path, d1: Path, split: str = "test") -> dict:
     return out
 
 
+# ── 온톨로지 갈래 — 끈 쪽과 나란히(HWAXPortal docs/expert-ontology O0b · G-EO2) ─────────────────────────────────
+def _bonus(row: dict) -> float:
+    try:
+        return float(((row or {}).get("onto") or {}).get("bonus") or 0.0)
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+def rerank40(res: dict) -> dict:
+    """그림자 갈래의 한 질의 → 위 40명을 점수 + 덧점으로 다시 줄 세운 결과(re40). 박스 그림자 기록(persona_links.shadow_onto)의 '덧점을
+    얹었다면' 과 같은 셈이다 — 내림차순, 같으면 원래 차례(안정 정렬). 40 밖의 전문가는 모른다(40 밖에서 올라오는 몫은 rank 갈래다)."""
+    rec = (res or {}).get("rec")
+    if not isinstance(rec, dict) or not rec.get("ranked"):
+        return res
+
+    def total(r):
+        try:
+            return float(r.get("score") or 0.0) + _bonus(r)
+        except (TypeError, ValueError):
+            return 0.0
+    return {**res, "rec": {**rec, "ranked": sorted(rec["ranked"], key=lambda r: -total(r))}}
+
+
+def side_by_side(rows: list[dict], off: dict, on: dict) -> dict:
+    """짝 비교(paired — 이진 지표의 McNemar)에 수치 지표(MRR@10 · 도메인 덮음)의 짝 평균을 더한다 — 두 쪽 다 그 지표가 있는 질의만."""
+    out = paired(rows, off, on)
+    both = [r for r in rows if r["qid"] in off and r["qid"] in on]
+    pm0 = {r["qid"]: item_metrics(r, off[r["qid"]]) for r in both}
+    pm1 = {r["qid"]: item_metrics(r, on[r["qid"]]) for r in both}
+    nums = sorted({k for pm in (pm0, pm1) for m in pm.values() for k, v in m.items() if not isinstance(v, bool)})
+    for k in nums:
+        qs = [q for q in pm0 if k in pm0[q] and k in pm1[q]]
+        if not qs:
+            continue
+        a0 = sum(float(pm0[q][k]) for q in qs) / len(qs)
+        a1 = sum(float(pm1[q][k]) for q in qs) / len(qs)
+        out[k] = {"n": len(qs), "off": round(a0, 4), "on": round(a1, 4), "diff": round(a1 - a0, 4)}
+    return dict(sorted(out.items()))
+
+
+def onto_signal(rows: list[dict], results: dict) -> dict | None:
+    """갈래의 신호가 얼마나 닿았나 — 차이가 없을 때 '신호가 없다' 와 '신호가 못 가른다' 를 가른다. 추천 겹이 성한 질의만 센다.
+    with_entities 질문에서 객체가 하나라도 풀린 질의 몫 · signal_rows 위 40 안에서 덧점을 받은 줄 수의 평균 · answer_signal 정답(엄격)이
+    40 안에서 덧점을 받은 몫(맡은 질문만) · applied 덧점이 순위에 실린 몫(rank) · verdict 판정 후보(코어 데이터 질문 · 맡은 사람 없음) 수."""
+    n = ent = applied = sig = ans_n = ans_sig = 0
+    verdict: Counter = Counter()
+    for r in rows:
+        res = results.get(r["qid"])
+        if not res or res.get("error") or "rec" not in res or "rec" in failed_layers(res):
+            continue
+        rec = res["rec"]
+        st = rec.get("onto") if isinstance(rec.get("onto"), dict) else {}
+        n += 1
+        try:
+            ent += int(st.get("entities") or 0) > 0
+        except (TypeError, ValueError):
+            pass
+        applied += bool(st.get("applied"))
+        if st.get("verdict"):
+            verdict[str(st["verdict"])] += 1
+        top = rec.get("ranked") or []
+        sig += sum(1 for x in top if _bonus(x) > 0)
+        if r.get("answers") and r.get("kind") == "owned":
+            ans_n += 1
+            ans_sig += any(x.get("key") in set(r["answers"]) and _bonus(x) > 0 for x in top)
+    if not n:
+        return None
+    return {"n": n, "with_entities": round(ent / n, 4), "signal_rows": round(sig / n, 2),
+            "answer_signal": round(ans_sig / ans_n, 4) if ans_n else None, "applied": round(applied / n, 4),
+            "verdict": dict(sorted(verdict.items()))}
+
+
+def onto_report(d: Path, split: str | None = None) -> dict:
+    """끈 쪽(이 결과 자리)과 갈래(onto-rank · onto-shadow 의 re40)를 같은 qid 로 맞대어 나란히 낸다 — 지표는 지금 평가기와 같다(item_metrics).
+    A 는 한쪽 가름씩(기본 test — all 이면 둘을 따로, 섞지 않는다 L7). 어휘 칸은 한 번 정한 칸(bands.json — 없으면 끈 쪽의 칸)."""
+    meta = _meta(d)
+    sets = Path(meta["sets"]) if meta.get("sets") else None
+    split = split or meta.get("split") or "test"
+    fixed = load_bands(sets)
+    arms = [a for a in ONTO_ARMS if (arm_dir(d, a) / "run.json").is_file()]
+    out: dict = {"run": meta.get("run"), "split": split, "arms": arms, "sets": {}}
+    for name in ONTO_SETS:
+        r0 = _results(d, name)
+        raw = {a: _results(arm_dir(d, a), name) for a in arms}
+        raw = {a: r for a, r in raw.items() if r}
+        if not (r0 and raw):
+            continue
+        # 견줄 순위 — rank 는 받은 그대로, shadow 는 위 40명을 다시 줄 세운 것(re40)
+        sides = {("re40" if a == "shadow" else a): ({q: rerank40(x) for q, x in r.items()} if a == "shadow" else r)
+                 for a, r in raw.items()}
+        v0 = _versions(d, name)
+        rows = load_set(name, sets, meta.get("by"))
+        for key, rs in split_sets(name, rows, split):
+            rs = [r for r in rs if r["qid"] in r0]
+            if not rs:
+                continue
+            entry: dict = {"n": len(rs), "arms": {}, "signal": {}}
+            for arm, res in sides.items():
+                both = [r for r in rs if r["qid"] in res]
+                src = "shadow" if arm == "re40" else arm
+                entry["arms"][arm] = {"metrics": side_by_side(both, r0, res),
+                                      "groups": paired_groups(name, both, r0, res, fixed),
+                                      "dropped": sum(1 for r in both if errored(r0[r["qid"]]) or errored(res[r["qid"]])),
+                                      "missing": len(rs) - len(both),
+                                      "version_diff": same_version(v0, _versions(arm_dir(d, src), name))}
+            for a, r in raw.items():
+                sg = onto_signal(rs, r)
+                if sg:
+                    entry["signal"][a] = sg
+            out["sets"][key] = entry
+    return out
+
+
+_ONTO_HEAD = ("acc", "hit5", "rr10", "confused", "discover_hit5", "summon_recall", "asked_hit", "low_conf")
+
+
+def _print_onto(rep: dict) -> None:
+    for key, s in rep["sets"].items():
+        print(f"[{key}] 온톨로지 갈래 — 끈 쪽 대 {' · '.join(s['arms'])} · n {s['n']}")
+        for arm, e in s["arms"].items():
+            print(f"   ({arm}) 판 차이 {e['version_diff'] or '없음'} · 도구 실패로 뺀 질의 {e['dropped']} · 갈래 결과 없음 {e['missing']}")
+        keys = sorted({k for e in s["arms"].values() for k in e["metrics"]})
+        for k in keys:
+            if not k.startswith(_ONTO_HEAD):
+                continue
+            cells = []
+            for arm, e in s["arms"].items():
+                v = e["metrics"].get(k)
+                if v:
+                    cells.append(f"{arm} {v['off']}→{v['on']}({v['diff']:+}" + (f", p {v['p']})" if "p" in v else ")"))
+            print(f"   {k:<22} " + " · ".join(cells))
+        for arm, e in s["arms"].items():
+            for g, pm in e["groups"].items():
+                cells = " · ".join(f"{k} {v['off']}→{v['on']}(p {v['p']})" for k, v in pm.items() if k.startswith("acc"))
+                if cells:
+                    print(f"   ({arm}) [{g}] {cells}")
+        for a, sg in s["signal"].items():
+            print(f"   신호({a}): {sg}")
+
+
 def _print_report(rep: dict) -> None:
     for name, vs in (rep.get("drift") or {}).items():
         if vs:
@@ -700,6 +891,8 @@ def main(argv=None) -> int:
     r.add_argument("--by", default=None)
     r.add_argument("--concurrency", type=int, default=2)
     r.add_argument("--out", type=Path, default=None)
+    r.add_argument("--onto", default="",
+                   help="온톨로지 갈래(쉼표로) — rank · shadow. 주지 않으면 종전 그대로. 끈 쪽은 늘 돈다(off 는 적어도 안 적어도 같다)")
     bd = sub.add_parser("bands")
     bd.add_argument("dir", type=Path)
     bd.add_argument("--force", action="store_true")
@@ -710,7 +903,18 @@ def main(argv=None) -> int:
     cp.add_argument("off", type=Path)
     cp.add_argument("on", type=Path)
     cp.add_argument("--split", choices=SPLITS, default="test")
+    op = sub.add_parser("onto")
+    op.add_argument("dir", type=Path)
+    op.add_argument("--split", choices=(*SPLITS, "all"), default=None)
     a = ap.parse_args(argv)
+    if a.cmd == "onto":
+        rep = onto_report(a.dir, a.split)
+        if not rep["sets"]:
+            print("온톨로지 갈래 결과가 없다 — run --onto rank,shadow 로 돈 결과 자리를 준다")
+            return 2
+        _print_onto(rep)
+        (a.dir / "onto.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+        return 0
     if a.cmd == "bands":
         path, added, total = write_bands(a.dir, a.force)
         print(f"어휘 칸 — 새로 {added}개 · 모두 {total}개 → {path}")
@@ -730,6 +934,10 @@ def main(argv=None) -> int:
                 cells = " · ".join(f"{k} {v['off']}→{v['on']}(p {v['p']})" for k, v in pm.items())
                 print(f"   [{g}] {cells}")
         return 0
+    arms = tuple(x for x in ONTO_ARMS if x in {y.strip() for y in a.onto.split(",")})
+    bad = sorted({y.strip() for y in a.onto.split(",") if y.strip()} - set(ONTO_ARMS) - {"off"})
+    if bad:
+        raise SystemExit(f"--onto 는 {list(ONTO_ARMS)} 가운데서 고른다(off 는 늘 돈다) — 모르는 값 {bad}")
     import seat_box  # noqa: PLC0415
     run_id = a.run or datetime.now().strftime("e5-%Y%m%d-%H%M%S")
     out = a.out or seat_box.box_dir() / "runs" / run_id
@@ -738,9 +946,14 @@ def main(argv=None) -> int:
     if layers and any(x in LLM for x in layers):
         print("LLM 겹이 들었다 — 심의가 도는 동안에는 창구가 거절한다(GLM 을 함께 쓴다)")
     out.mkdir(parents=True, exist_ok=True)
-    (out / "run.json").write_text(json.dumps({"run": run_id, "sets": str(a.sets) if a.sets else None, "by": a.by,
-                                              "layers": layers, "split": a.split, "at": datetime.now().isoformat(timespec="seconds")},
-                                             ensure_ascii=False), encoding="utf-8")
+    meta = {"run": run_id, "sets": str(a.sets) if a.sets else None, "by": a.by, "layers": layers, "split": a.split,
+            "at": datetime.now().isoformat(timespec="seconds")}
+    (out / "run.json").write_text(json.dumps({**meta, **({"onto": list(arms)} if arms else {})}, ensure_ascii=False),
+                                  encoding="utf-8")
+    for arm in arms:        # 갈래 자리 — report · compare 가 그대로 읽는다. arm 이 적힌 자리로는 어휘 칸을 정하지 않는다(write_bands)
+        arm_dir(out, arm).mkdir(parents=True, exist_ok=True)
+        (arm_dir(out, arm) / "run.json").write_text(json.dumps({**meta, "run": f"{run_id}/onto-{arm}", "arm": arm},
+                                                               ensure_ascii=False), encoding="utf-8")
     for name in [x for x in a.only.split(",") if x in SETS]:
         rows = load_set(name, a.sets, a.by)
         if name == "A" and a.split != "all":
@@ -750,10 +963,16 @@ def main(argv=None) -> int:
         if not rows:
             print(f"[{name}] 건너뜀 — 묶음이 비었다")
             continue
-        run(a.url, auth, name, rows, layers=layers, run_id=run_id, batch=a.batch, out=out, concurrency=a.concurrency)
+        if arms and not any(arm_layers(name, layers or LAYERS_OF[name], x) for x in arms):
+            print(f"[{name}] 온톨로지 갈래는 건너뜀 — 첫 추천을 재는 묶음({', '.join(ONTO_SETS)})의 겹에만 간다")
+        run(a.url, auth, name, rows, layers=layers, run_id=run_id, batch=a.batch, out=out, concurrency=a.concurrency, onto=arms)
     rep = report(out)
     _print_report(rep)
     (out / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+    if arms:
+        orep = onto_report(out)
+        _print_onto(orep)
+        (out / "onto.json").write_text(json.dumps(orep, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"결과 자리 — {out}")
     return 0
 
