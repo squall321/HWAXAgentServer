@@ -244,6 +244,57 @@ def instrument(llm, server: str):
     return llm
 
 
+class Failed(Exception):
+    """직접 부르는 길이 받은 실패 — HTTP 상태를 classify 가 읽게 status_code 를 단다."""
+
+    def __init__(self, status_code: int | None = None, name: str = "Failed"):
+        super().__init__(name)
+        self.status_code = status_code
+
+
+def begin(server: str) -> _Call:
+    """LangChain 밖에서 httpx 로 직접 부르는 호출 하나(PC 에이전트 GLM 길 — anthropic_compat, HWAXPortal docs/local-workspace)를 연다 — 지금 도는 수를
+    올린다. 끝은 반드시 end 로 닫는다(두 번 불려도 한 번만 센다). 콜백 기록기와 같은 칸 · 같은 창에 든다."""
+    c = _Call(_clean(server) or "?")
+    try:
+        with _LOCK:
+            _bucket(c.at)["inflight"] += 1
+    except Exception:  # noqa: BLE001 — 셈이 호출을 건드리지 않는다
+        pass
+    return c
+
+
+def first(c: _Call | None) -> None:
+    """첫 조각을 받았다(흘려 받는 호출만)."""
+    if c is not None and c.first is None and not c.done:
+        c.first = time.monotonic()
+
+
+def moved(c: _Call | None, response) -> None:
+    """응답 머리 — 라우터가 단 실제 서버로 지금 도는 수를 옮긴다(on_response 와 같은 셈)."""
+    if c is None or c.done:
+        return
+    try:
+        up = _clean(response.headers.get(UPSTREAM_HEADER))
+        if up is None or up == c.at:
+            return
+        with _LOCK:
+            old = _bucket(c.at)
+            old["inflight"] = max(0, old["inflight"] - 1)
+            nb = _bucket(up)
+            nb["inflight"] += 1
+            nb["via"].add(c.server)
+        c.at = up
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def end(c: _Call | None, exc: BaseException | None = None) -> None:
+    """호출을 닫는다 — exc 없음은 성공, CancelledError 는 취소(오류로 세지 않는다), Failed(status_code) 는 HTTP 오류."""
+    if c is not None:
+        _finish(c, exc)
+
+
 def _q(xs: list[float], p: float) -> int | None:
     """가장 가까운 순위의 분위수(ms 정수). 비면 None."""
     if not xs:

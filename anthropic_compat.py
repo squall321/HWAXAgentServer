@@ -42,7 +42,9 @@ import anyio
 import httpx
 from fastapi.responses import JSONResponse, StreamingResponse
 
+import call_trace
 import llm_gate
+import llm_stats
 import usage_tokens
 
 USER_HEADER = "x-hwax-user"
@@ -753,6 +755,8 @@ class _Call:
         self._client: httpx.AsyncClient | None = None
         self._resp: httpx.Response | None = None
         self._closed = False
+        self._stat = None       # 서버별 현황(llm_stats — /health.llm_servers → 관리 › LLM · GPU 현황)의 호출 하나
+        self._ok = False        # 끝까지 받았다 — aclose 가 성공으로 닫는다(아니면 취소)
 
     async def open(self) -> None:
         """관문 자리를 얻고 상류에 보내 머리(상태)를 받는다 — 비스트리밍이면 본문까지. 실패는 Fail."""
@@ -763,21 +767,32 @@ class _Call:
         self._client = _new_client()
         req = self._client.build_request("POST", f"{self.up.url.rstrip('/')}/chat/completions", json=self.payload,
                                          headers=self.headers)
+        # 서버별 현황에 이 호출을 든다 — 관문에서 기다린 시간은 빼고(관문 뒤에서 연다) 상류에 보낸 때부터 잰다
+        self._stat = llm_stats.begin(call_trace.server_label(self.up.url))
         try:
             self._resp = await self._client.send(req, stream=True)
+            llm_stats.moved(self._stat, self._resp)
             if self._resp.status_code >= 400:
                 text = (await self._resp.aread()).decode("utf-8", errors="replace")
+                llm_stats.end(self._stat, llm_stats.Failed(self._resp.status_code))
                 raise classify(self._resp.status_code, text, self._resp.headers)
             if not self.stream:
                 try:
                     self.full = json.loads(await self._resp.aread())
                 except ValueError as exc:
+                    llm_stats.end(self._stat, llm_stats.Failed(None, "BadJSON"))
                     raise Fail(500, "api_error", "상류 LLM 의 답이 JSON 이 아니다") from exc
-        except httpx.TimeoutException as exc:
-            raise Fail(500, "api_error", f"상류 LLM 이 시간 안에 답하지 않았다({type(exc).__name__} — LLM_TIMEOUT_S "
-                                         f"{TIMEOUT_S:g}초 · LLM_CONNECT_TIMEOUT_S {CONNECT_TIMEOUT_S:g}초)") from exc
-        except httpx.HTTPError as exc:
-            raise Fail(500, "api_error", f"상류 LLM 에 닿지 못했다({type(exc).__name__})") from exc
+                self._ok = True
+        except (httpx.TimeoutException, httpx.HTTPError) as exc:
+            llm_stats.end(self._stat, exc)
+            raise self._fail(exc) from exc
+
+    @staticmethod
+    def _fail(exc: Exception) -> Fail:
+        if isinstance(exc, httpx.TimeoutException):
+            return Fail(500, "api_error", f"상류 LLM 이 시간 안에 답하지 않았다({type(exc).__name__} — LLM_TIMEOUT_S "
+                                          f"{TIMEOUT_S:g}초 · LLM_CONNECT_TIMEOUT_S {CONNECT_TIMEOUT_S:g}초)")
+        return Fail(500, "api_error", f"상류 LLM 에 닿지 못했다({type(exc).__name__})")
 
     async def chunks(self):
         """흘려 받는 상류의 조각(dict) — `data: [DONE]` 에서 끝난다. 상류가 흘리는 도중의 오류 조각은 Fail 로 올린다."""
@@ -785,8 +800,10 @@ class _Call:
             async for line in self._resp.aiter_lines():
                 if not line.startswith("data:"):
                     continue
+                llm_stats.first(self._stat)
                 data = line[5:].strip()
                 if data == "[DONE]":
+                    self._ok = True
                     return
                 try:
                     chunk = json.loads(data)
@@ -797,18 +814,23 @@ class _Call:
                 if "error" in chunk or chunk.get("object") == "error":
                     err = chunk.get("error") if isinstance(chunk.get("error"), dict) else chunk
                     code = err.get("code")
+                    llm_stats.end(self._stat, llm_stats.Failed(code if isinstance(code, int) and code >= 400 else 500))
                     raise classify(code if isinstance(code, int) and code >= 400 else 500,
                                    json.dumps({"message": str(err.get("message") or "상류가 흘리던 중 오류")}, ensure_ascii=False))
                 yield chunk
         except httpx.TimeoutException as exc:
+            llm_stats.end(self._stat, exc)
             raise Fail(500, "api_error", f"상류 LLM 의 스트림이 끊겼다({type(exc).__name__} — LLM_TIMEOUT_S {TIMEOUT_S:g}초)") from exc
         except httpx.HTTPError as exc:
+            llm_stats.end(self._stat, exc)
             raise Fail(500, "api_error", f"상류 LLM 의 스트림이 끊겼다({type(exc).__name__})") from exc
 
     async def aclose(self) -> None:
         if self._closed:
             return
         self._closed = True
+        # 끝까지 받았으면 성공, 아니면 취소(사람이 끊음 · 앞에서 실패해 이미 닫힌 호출은 end 가 두 번째를 무시한다)
+        llm_stats.end(self._stat, None if self._ok else asyncio.CancelledError())
         try:
             if self._resp is not None:
                 await self._resp.aclose()

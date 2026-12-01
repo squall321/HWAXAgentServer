@@ -530,3 +530,24 @@ def test_health_에_pc_llm_칸(monkeypatch):
     monkeypatch.setattr(a, "_delib_human", lambda: 0)
     h = _client().get("/health").json()["pc_llm"]
     assert h == {"inflight": 0, "calls": 0, "errors": 0, "rate_limited": 0, "by_model": {}}
+
+
+# ── 서버별 현황(llm_stats — /health.llm_servers → 관리 › LLM · GPU 현황) ────────────────────────────────────────
+def test_서버별_현황에_든다_성공_흘림_오류_모두(monkeypatch):
+    """PC 에이전트 GLM 길은 LangChain 밖에서 httpx 로 직접 부른다 — 콜백 기록기가 못 보던 호출을 직접 부르는 길(begin · first · end)로 같은 칸에
+    든다. 성공(비스트리밍) · 성공(흘림 — 첫 조각) · 상류 503 이 셈과 오류 종류에 서고, 지금 도는 수는 0 으로 돌아온다."""
+    import call_trace
+    import llm_stats
+    llm_stats._reset_for_tests()
+    srv = call_trace.server_label(a.VLLM_BASE_URL)
+    _wire(monkeypatch, lambda r: httpx.Response(200, json=_full("좋다.")))
+    assert _client().post("/pc-llm/v1/messages", headers=HDR, json=_req()).status_code == 200
+    _wire(monkeypatch, lambda r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content="".join(STREAM).encode()))
+    assert _client().post("/pc-llm/v1/messages", headers=HDR, json=_req(stream=True)).status_code == 200
+    _wire(monkeypatch, lambda r: httpx.Response(503, text="Service Unavailable"))
+    assert _client().post("/pc-llm/v1/messages", headers=HDR, json=_req()).status_code == 500
+    row = llm_stats.health()["servers"][srv]
+    assert row["calls"] == 3 and row["ok"] == 2 and row["errors"] == 1, row
+    assert row["error_kinds"] == {"http_5xx": 1} and row["last_error"]["status"] == 503, row
+    assert row["first_ms"]["n"] == 1 and row["total_ms"]["n"] == 2, "흘린 호출만 첫 조각을 잰다 · 성공 둘의 끝까지"
+    assert row["inflight"] == 0, "지금 도는 수가 새지 않는다"
