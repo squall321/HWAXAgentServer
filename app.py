@@ -119,6 +119,7 @@ import offload as _offload   # 토큰 절감 2판 — 위임 · 절 초안 · �
 import publish_token as _publish_token   # RA 게시 확인 토큰을 턴 밖으로 나가는 글에서 가린다(확인 카드 — 사용자 결정 10-31 '내보내는 곳만 가린다')
 import onto_links as _onto   # 코어 어휘표 ontology 칸 — 챗 고정 몫 · 규칙 ⑧ · 입구 표지(HWAXPortal docs/ontology-first)
 import purposes as _purposes   # 게이트웨이 목적 묶음 표(/tools-map purposes) — 챗 목적 예산 · 좌석 · 위임 · 루틴 그림자(HWAXPortal docs/mcp-modernize M3)
+import anthropic_compat as _pc_llm   # PC 에이전트 GLM 길 — Anthropic Messages ⇄ OpenAI 번역 · 한도 · 관문 역할 pc(HWAXPortal docs/local-workspace §3.3)
 from langgraph.errors import GraphRecursionError
 from langgraph.prebuilt import create_react_agent
 from pydantic import BaseModel
@@ -11217,6 +11218,18 @@ def _web_cancel(cid: str, by: str, who: str, rid: str = ""):
                          "message": "이미 끝난 심의다 — 멈출 것이 없다(결과는 대화와 Report Archive 에서 본다)"}, status_code=409)
 
 
+# PC 에이전트 GLM 길(HWAXPortal docs/local-workspace §3.3) — 포털이 PAT · feat:pc-llm 을 확인하고 X-HWAX-User 를 붙여 본문을 그대로 넘긴다. 번역 · 한도 ·
+# 공용 관문 · 사람별 토큰은 anthropic_compat 이 맡는다. 쿼리(?beta=true)와 anthropic-* 머리는 읽지 않는다.
+@app.post("/pc-llm/v1/messages")
+async def pc_llm_messages(request: Request):
+    return await _pc_llm.messages(request, glm=(VLLM_BASE_URL, VLLM_MODEL, VLLM_API_KEY))
+
+
+@app.post("/pc-llm/v1/messages/count_tokens")
+async def pc_llm_count_tokens(request: Request):
+    return await _pc_llm.count_tokens(request)
+
+
 @app.get("/health")
 def health() -> dict:
     _active, _queued = _delib_load()
@@ -11320,4 +11333,6 @@ def health() -> dict:
         "offload": _offload.health(),
         # 공용 GLM 관문 — 갈래(off · shadow · on) · 상한 · 역할별 도는 수 · 최고 · 기다림 · 넘침 · 한도였다면 기다렸을 수(HWAXPortal docs/token-saving TS-18)
         "llm_gate": _llm_gate.health(),
+        # PC 에이전트 GLM 길 — 지금 도는 수 · 호출 · 실패 · 한도로 돌려보낸 수 · 요청 모델 이름별 호출(HWAXPortal docs/local-workspace §3.3)
+        "pc_llm": _pc_llm.health(),
     }

@@ -33,6 +33,8 @@ ChatDock (portal frontend)
   draft, transform, result_ask}` are the token-saving v2 switches (see Offload below).
 - `POST /llm/ask_over_text` — ask a question over a long text (the gateway's `result_ask`); mounted only with
   `RESULT_ASK_ENABLED=1` (see Offload below).
+- `POST /pc-llm/v1/messages` · `POST /pc-llm/v1/messages/count_tokens` — the Anthropic Messages API for Claude Code on a
+  person's PC, translated to the internal LLM (see PC agent GLM path below). Called by the portal only, with `X-HWAX-User`.
 - `GET /limits` · `POST /limits` — the deliberation job limits without a restart (portal `docs/delib-ops` R4).
   A box file `<DELIB_JOB_DIR>/state/limits.json` overlays `DELIB_JOB_MAX_RUNNING` · `DELIB_JOB_MAX_RUNNING_PER_USER` ·
   `DELIB_JOB_QUEUE_MAX` and is read at every start and queue decision (a person may edit it by hand too).
@@ -1053,6 +1055,28 @@ history, documents, tool results — on every tool round trip, and a 1M window l
 long tool-heavy turn can cost dollars. Caching makes the repeats cheap within a turn; across turns only the stable front
 (tools · system) is shared. Watch the Anthropic console usage after turning it on for many people. Tests:
 `tests/test_chat_claude.py` (real SSE event shapes through `httpx.MockTransport`; no API call).
+
+### PC agent GLM path (portal docs/local-workspace B)
+
+Claude Code on a person's PC points `ANTHROPIC_BASE_URL` at the portal (`/agent/pc-llm`); the portal checks the person's PAT and
+`feat:pc-llm`, then relays the Anthropic Messages body here with `X-HWAX-User: <email>` (missing → 403 `permission_error`).
+`anthropic_compat.py` always translates Anthropic ⇄ OpenAI chat completions and calls the internal LLM with httpx: model
+`hwax-qwen` → the chat LLM (`CHAT_LLM_*`, when on), anything else → GLM (`VLLM_*`, with the same timeouts,
+`chat_template_kwargs` and streaming switch as `_mk_llm`); the answer echoes the requested model name. Thinking text is not
+sent back (v1). A non-streaming upstream (`LLM_DISABLE_STREAMING=1`) is turned into the same SSE events from the full
+answer; `event: ping` every 15 s while waiting. Errors use the Anthropic envelope: a context-length 400 →
+`invalid_request_error` starting with `prompt is too long`, other 4xx → `invalid_request_error`, 5xx or no connection →
+`api_error` (500). The response waits up to 10 s for the upstream status, so a fast 400 is a real HTTP 400; a failure after
+the stream opened is an SSE `error` event. GLM calls stand in the shared gate (`LLM_GATE`) as role `pc`; per-person LLM tokens
+are kind `pc`. `count_tokens` is a local estimate (no upstream call). `/health.pc_llm` = `{inflight, calls, errors,
+rate_limited, by_model}`. No request-body size cap. Tests: `tests/test_anthropic_compat.py` (fake upstream through
+`httpx.MockTransport`).
+
+| var | default | meaning |
+|---|---|---|
+| `PC_LLM_MAX_INFLIGHT` | `4` | concurrent PC calls on this box. A call that cannot get a slot within 30 s gets 429 `rate_limit_error` with `retry-after` |
+| `PC_LLM_PER_USER` | `2` | concurrent PC calls per person (same 30 s wait, then 429) |
+| `PC_LLM_MAX_TOKENS` | `32768` | output-token cap — the request's `max_tokens` is lowered to this. Keep it well below the upstream window, or every long prompt overflows |
 
 ### Core vocabulary (portal docs/request-1029)
 
