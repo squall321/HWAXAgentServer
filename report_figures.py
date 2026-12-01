@@ -13,6 +13,10 @@
   · AIDataHub 첨부 그림(`/ai-data-hub/attachments/<경로>` — 지식카드에 붙은 그림)도 같은 길로 싣는다(사용자 결정 2026-11-22 — RF-13 의 미룸을
     뒤집음, HWAXPortal docs/leftovers-1121 L21-10 ④). 바이트는 챗의 그림 읽기(vision.load)와 같은 자리에서 받는다(AIDataHub 의 첨부 길 · 8 MB 까지).
     래스터만이다. 끄려면 REPORT_FIG_ATTACHMENTS=0 — 그때 첨부 주소는 종전처럼 글에 그대로 남는다.
+  · 챗에 사람이 올린 그림(이력 사람 항목의 images — 에이전트 서버가 저장한 /agent/artifacts/…)도 /보고서 에 싣는다(사용자 결정 2026-12-01 — RF-13 의
+    미룸을 뒤집음, HWAXPortal docs/report-figures RF-43). 포털이 이 대화의 서버 기록에서 그 사람이 올린 것으로 확인한 주소(report_images)만 그
+    발화의 회의록 줄 끝에 그림 줄로 더하고(upload_lines), 확인되지 않은 것은 그 자리에 까닭을 남긴다. 끄려면 REPORT_FIG_UPLOADS=0 — 그때는 종전처럼
+    올린 그림을 보지 않는다.
 """
 from __future__ import annotations
 
@@ -45,6 +49,12 @@ _REF_RE = re.compile(r"!\[([^\]\n]{0,300})\]\(\s*<?\s*(?:https?://[^\s/()<>]+)?"
                      r"(?:\s+(?:\"[^\"\n]{0,300}\"|'[^'\n]{0,300}'))?\s*\)"
                      r"|(?:https?://[^\s/()\]<>]+)?" + _PATH, re.I)
 ATTACHMENTS = os.environ.get("REPORT_FIG_ATTACHMENTS", "1").strip() != "0"     # AIDataHub 첨부 그림도 싣는다(기본 켬 — 사용자 결정 11-22)
+# 챗에 사람이 올린 그림도 /보고서 에 싣는다(기본 켬 — 첨부 그림과 같은 판단, 사용자 결정 12-01 · RF-43). 올린 그림은 저장할 때 이미 래스터 · 8 MB
+# 까지다(app._stash_uploads — vision.MAX_BYTES · sniff) — 첨부 그림(vision.load)과 같은 상한이라 여기서 다시 재지 않는다.
+UPLOADS = os.environ.get("REPORT_FIG_UPLOADS", "1").strip() != "0"
+UPLOAD_ALT = "사람이 올린 그림"
+NOT_OWNED = "이 대화의 서버 기록에서 그 사람이 올린 그림으로 확인되지 않아 싣지 않았다"
+_UPLOAD_RE = re.compile(re.escape(_ART_HEAD) + r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.(?:png|jpe?g|gif|webp)")    # 포털 이력 항목 꼴과 같다(래스터만)
 # 첨부 받기가 이만큼 걸려 실패한 것이 잇달아 _ATT_SLOW_MAX 번이면 남은 첨부는 받지 않는다 — AIDataHub 가 답을 안 하면 받기 한 번이 한도(10초)를
 # 다 쓰고, 그림 40장이면 보고서 저장이 그만큼 선다. 곧바로 오는 실패(없는 첨부 404)는 세지 않는다 — 지워진 첨부 몇 장이 남은 그림을 막지 않게.
 _ATT_SLOW_S, _ATT_SLOW_MAX = 8.0, 2
@@ -97,6 +107,22 @@ def _scan(blocks: dict) -> list[tuple[str, str]]:
             if ref and not out.get(ref):
                 out[ref] = (m.group(1) or "").strip()
     return list(out.items())
+
+
+def upload_lines(images, owned) -> tuple[str, list[str]]:
+    """사람 발화에 올린 그림(이력 항목의 images) → (그 발화 끝에 붙일 글, 확인되지 않은 주소들). owned 는 포털이 이 대화의 서버 기록에서 그 사람이
+    올린 것으로 확인한 주소다 — 그 안의 것은 그림 줄(![사람이 올린 그림](주소) — attach 가 도구 그림과 같은 길로 올린다), 밖의 것은 그 자리에 까닭
+    (남의 대화 · 남의 그림이 보고서에 섞이지 않게, RF-43). 꼴이 틀린 주소는 버린다(포털 이력 항목이 이미 막는 꼴이다)."""
+    lines, bad = [], []
+    for u in (images if isinstance(images, list) else []):
+        if not (isinstance(u, str) and _UPLOAD_RE.fullmatch(u)):
+            continue
+        if u in owned:
+            lines.append(f"![{UPLOAD_ALT}]({u})")
+        else:
+            lines.append(f"[그림 — 올리지 못함: {NOT_OWNED} · {UPLOAD_ALT}]")
+            bad.append(u)
+    return "\n".join(lines), bad
 
 
 def count(blocks: dict) -> int:
@@ -233,7 +259,7 @@ async def attach(blocks: dict, *, user_pat: str, artifact_dir: str | None = None
                         up_name = name[:-4] + ".png"
                         p = os.path.join(artifact_dir, up_name)
                     if not os.path.isfile(p):
-                        res[ref] = ("fail", "그림 파일이 서버에 없다 — 오래된 도구 그림은 지워진다(최근 것만 남긴다)", alt)
+                        res[ref] = ("fail", "그림 파일이 서버에 없다 — 오래된 그림은 지워진다(최근 것만 남긴다)", alt)
                         continue
                     with open(p, "rb") as f:
                         raw = f.read()
