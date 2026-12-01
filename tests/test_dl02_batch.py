@@ -73,9 +73,11 @@ def _elapse(b) -> None:
     ([{"key": "A", "question": " "}], "비었다"),
     ([{"key": "A", "question": "q", "personas": []}], "모르는 칸"),
     ([{"key": "A", "question": "q", "job": "nope"}], "알 수 없는 심의 종류"),
-    ([{"key": "A", "question": "q", "evidence": [{"ref": {"kind": "dynaforge_report", "id": "D"}}]}], "kind not opened yet"),
+    ([{"key": "A", "question": "q", "evidence": [{"ref": {"kind": "later_kind", "id": "D"}}]}], "kind not opened yet"),
 ])
-def test_틀린_묶음은_만들지_않는다(bt, items, msg):
+def test_틀린_묶음은_만들지_않는다(bt, items, msg, monkeypatch):
+    # 넷 다 열려 NOT_OPENED 는 비었다(12-01) — 이름만 정한 kind 의 자리를 시험이 세운다
+    monkeypatch.setattr(delib_refs, "NOT_OPENED", {"later_kind": "그 플랫폼의 판을 기다린다(시험)"})
     with pytest.raises(ValueError, match=msg):
         _new(items=items)
     assert B._BATCHES == {} and not B._dir().exists()

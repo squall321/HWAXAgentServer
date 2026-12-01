@@ -82,15 +82,26 @@ def test_지문은_계약의_식이다():
     assert r.fingerprint([{"b": 1, "a": "한"}]) == hashlib.sha256('[{"a":"한","b":1}]'.encode()).hexdigest()
 
 
+LATER = {"later_kind": "그 플랫폼의 판을 기다린다(시험)"}     # 이름만 정하고 열지 않은 kind 의 자리(넷 다 열려 NOT_OPENED 는 비었다 — 12-01)
+
+
+@pytest.fixture
+def later(monkeypatch):
+    monkeypatch.setattr(r, "NOT_OPENED", dict(LATER))
+
+
 @pytest.mark.parametrize("item,msg", [
-    ({"ref": {"kind": "dynaforge_report", "id": "D1"}}, "DF-01"),
+    ({"ref": {"kind": "later_kind", "id": "D1"}}, "그 플랫폼의 판을 기다린다"),
     ({"ref": {"kind": "nope", "id": "X"}}, "가운데 하나다"),
     ({"ref": {"kind": "risk_bundle"}}, "{kind, id}"),
     ({"ref": {"kind": "risk_bundle", "id": "a b"}}, "ref.id"),
     ({"ref": {"kind": "risk_bundle", "id": "B"}, "tool": "x"}, "모르는 칸"),
     ({"ref": {"kind": "risk_bundle", "id": "B", "x": 1}}, "{kind, id}"),
+    ({"ref": {"kind": "dynaforge_report", "id": "B:0"}}, "<bundle_id>:<판>"),
+    ({"ref": {"kind": "dynaforge_report", "id": "B:v2"}}, "<bundle_id>:<판>"),
+    ({"ref": {"kind": "dynaforge_bundle", "id": "B:1:2"}}, "<bundle_id>:<판>"),
 ])
-def test_꼴이_틀린_참조와_열지_않은_kind_는_거절한다(item, msg):
+def test_꼴이_틀린_참조와_열지_않은_kind_는_거절한다(later, item, msg):
     with pytest.raises(r.RefError) as e:
         r.parse([_ev_inline(), item])
     assert msg in str(e.value)
@@ -240,6 +251,132 @@ def test_StepForge_끝나지_않았거나_없는_잡은_뺀다(gw, answer, why):
     assert res["evidence"] == [] and why in res["refs"][0]["why"], res["refs"]
 
 
+# ── dynaforge_report — DynaForge report_bundle(bundle_id[, version]) ─────────────────────────────────────────
+_DF_ID = "01JDFBUNDLE0000000000000AB"
+_DF_ALIAS = "heaxkooremapper_mcp_report_bundle"     # 게이트웨이 호출 전용 별칭 — dev /tools-map: report_bundle → heax-kooremapper_mcp(12-01)
+
+
+def _df(version=2, latest=3, bid=_DF_ID, **kw) -> tuple:
+    """report_bundle 답 — KooRemapper campaigns/services.bundle_view 꼴(머리 · 명세 · 표 · 그림 · 출처 · 바뀐 숫자 · 판 목록)."""
+    body = {"bundle_id": bid, "version": version, "label": "낙하 26각 묶음", "campaign_ids": ["C-가", "C-나"],
+            "as_of": "2026-11-22T00:00:00Z", "created_at": "2026-11-22T00:00:01Z",
+            "basis": {"line": "낙하 가 — 유효 25 / 전체 26 · 제외 abnormal_termination 1", "items": 2},
+            "citation": {"source_platform": "dynaforge", "source_kind": "dynaforge_bundle", "source_id": bid, "source_version": version,
+                         "scope": {"campaign_ids": ["C-가", "C-나"]}},
+            "changes_counts": {"added": 0, "removed": 0, "changed": 1},
+            "spec": {"tables": [{"kind": "case_metrics"}]},
+            "tables": [{"kind": "case_metrics", "columns": ["campaign_id", "run_key", "report_id", "case_key", "max_stress"],
+                        "rows": [{"campaign_id": "C-가", "run_key": "r1", "report_id": "R1", "case_key": "c1", "max_stress": 512.5}],
+                        "units": {"max_stress": "MPa"}}],
+            "figures": [{"report_id": "R1", "file_id": 7, "ext": "png", "sha256": "ab" * 32}],
+            "sources": {"reports": [{"campaign_id": "C-가", "run_key": "r1", "report_id": "R1", "cases": 1}]},
+            "changes": {"changed": [{"item_key": "case_metrics/C-가/r1/c1/max_stress", "old": 500.0, "new": 512.5}]},
+            "versions": [{"version": 1}, {"version": 2}, {"version": 3}], "latest_version": latest, **kw}
+    return False, json.dumps(body, ensure_ascii=False)
+
+
+class _DFGW(_GW):
+    """DynaForge 답은 판을 따라 고른다 — 판을 주지 않으면 마지막 판(3)."""
+
+    async def __call__(self, _app, *, groups, user, user_pat, alias, args):
+        if alias != _DF_ALIAS:
+            return await super().__call__(_app, groups=groups, user=user, user_pat=user_pat, alias=alias, args=args)
+        self.calls.append({"groups": list(groups), "user": user, "user_pat": user_pat, "alias": alias, "args": dict(args)})
+        a = self.answers.get((args["bundle_id"], args.get("version")))
+        return a if a is not None else (True, "Error executing tool report_bundle: HTTP 404 — 묶음을 찾을 수 없습니다")
+
+
+@pytest.fixture
+def dfgw(monkeypatch):
+    g = _DFGW()
+    g.answers[(_DF_ID, None)] = _df(version=3)
+    g.answers[(_DF_ID, 2)] = _df(version=2)
+    monkeypatch.setattr(r, "call_alias", g)
+    return g
+
+
+def test_DynaForge_묶음은_한_항목으로_싣고_판은_답의_version_자리는_인용의_캠페인이다(dfgw):
+    res = asyncio.run(r.resolve(object(), [{"ref": {"kind": "dynaforge_report", "id": _DF_ID}}], groups=["CAEG"], user=ME))
+    (item,) = res["evidence"]
+    body = json.loads(item["result"])
+    assert set(body) == set(r._DF_KEEP), "머리 · 기준 줄 · 명세 · 표 · 그림 인용 · 바뀐 수만"
+    assert body["tables"][0]["rows"][0]["max_stress"] == 512.5 and body["basis"]["line"].startswith("낙하 가 — 유효 25 / 전체 26")
+    assert "changes" not in body and "versions" not in body and "sources" not in body, "바뀐 숫자 목록 · 판 목록 · 출처 목록은 싣지 않는다"
+    assert item["source"] == "DynaForge 보고서 묶음 낙하 26각 묶음 · 판 3" and item["tool"] == "report_bundle"
+    assert json.loads(item["args"]) == {"bundle_id": _DF_ID}
+    (rec,) = res["refs"]
+    assert rec["ok"] and rec["items"] == 1 and rec["chars"] == len(item["result"]) and rec["fingerprint"] == _fp([item])
+    assert (rec["version"], rec["latest_version"]) == (3, 3)
+    assert rec["cite"] == {"source_platform": "dynaforge", "source_kind": "dynaforge_report", "source_id": _DF_ID, "source_version": 3,
+                           "scope": {"campaign_ids": ["C-가", "C-나"]}}, "C1 낱말 그대로 · 판은 version · 자리는 묶음 인용의 scope"
+    assert dfgw.calls == [{"groups": ["CAEG"], "user": ME, "user_pat": "", "alias": _DF_ALIAS, "args": {"bundle_id": _DF_ID}}], "그 사람 신원"
+
+
+def test_DynaForge_판을_고르면_그_판을_읽고_더_새_판이_있다는_표지를_싣는다(dfgw):
+    res = asyncio.run(r.resolve(object(), [{"ref": {"kind": "dynaforge_report", "id": f"{_DF_ID}:2"}}], groups=[], user=ME))
+    (item,) = res["evidence"]
+    assert json.loads(item["args"]) == {"bundle_id": _DF_ID, "version": 2} and dfgw.calls[-1]["args"] == {"bundle_id": _DF_ID, "version": 2}
+    assert json.loads(item["result"])["latest_version"] == 3 and item["source"].endswith("· 판 2")
+    (rec,) = res["refs"]
+    assert rec["id"] == f"{_DF_ID}:2", "기록 id 는 참조 그대로(이어하기가 같은 판을 다시 푼다)"
+    assert (rec["cite"]["source_id"], rec["cite"]["source_version"]) == (_DF_ID, 2), "인용은 DynaForge 의 제 인용 꼴 — 주소와 판을 따로"
+    assert r.carried(res["refs"]) == [{"ref": {"kind": "dynaforge_report", "id": f"{_DF_ID}:2"}}]
+
+
+def test_DynaForge_가_지은_dynaforge_bundle_낱말도_같은_kind_로_받는다(dfgw):
+    """DynaForge 는 묶음 인용의 source_kind 를 dynaforge_bundle 로 지었다 — 그 인용을 옮겨 적은 참조도 풀리고, 기록 · 인용 · 이어하기는 C1 낱말이다."""
+    (slot,) = r.parse([{"ref": {"kind": "dynaforge_bundle", "id": _DF_ID}}])
+    assert slot[1] == {"kind": "dynaforge_report", "id": _DF_ID}
+    res = asyncio.run(r.resolve(object(), [{"ref": {"kind": "dynaforge_bundle", "id": _DF_ID}}], groups=[], user=ME))
+    (rec,) = res["refs"]
+    assert rec["ok"] and rec["kind"] == "dynaforge_report" and rec["cite"]["source_kind"] == "dynaforge_report"
+    assert r.carried(res["refs"]) == [{"ref": {"kind": "dynaforge_report", "id": _DF_ID}}]
+    assert "dynaforge_bundle" not in r.KINDS, "별칭은 받는 낱말일 뿐 kind 목록에 따로 서지 않는다"
+
+
+@pytest.mark.parametrize("ref_id,answer,why", [
+    (f"{_DF_ID}:2", _df(version=3), "다른 판이 왔다"),
+    (_DF_ID, _df(bid="01JOTHER"), "다른 묶음이 왔다"),
+    (_DF_ID, _df(version="3"), "답 꼴이 다르다"),
+    (_DF_ID, _df(tables=None), "답 꼴이 다르다"),
+    (_DF_ID, (False, json.dumps({"error": "E404", "message": "주인이 아니다"})), "DynaForge 가 거절했다"),
+    ("01JNOPE", None, "없다"),
+])
+def test_DynaForge_묶음이_없거나_꼴이_다르면_뺀다(dfgw, ref_id, answer, why):
+    bid, _sep, ver = ref_id.partition(":")
+    if answer is not None:
+        dfgw.answers[(bid, int(ver) if ver else None)] = answer
+    res = asyncio.run(r.resolve(object(), [{"ref": {"kind": "dynaforge_report", "id": ref_id}}], groups=[], user=ME))
+    assert res["evidence"] == [] and why in res["refs"][0]["why"], res["refs"]
+    assert res["omitted"][0]["text"].startswith(f"ref:dynaforge_report:{ref_id} — ")
+
+
+def test_DynaForge_인용에_캠페인이_없으면_자리는_답의_campaign_ids_둘_다_없으면_null(dfgw):
+    dfgw.answers[(_DF_ID, None)] = _df(version=3, citation={"source_kind": "dynaforge_bundle"})
+    (rec,) = asyncio.run(r.resolve(object(), [{"ref": {"kind": "dynaforge_report", "id": _DF_ID}}], groups=[], user=ME))["refs"]
+    assert rec["cite"]["scope"] == {"campaign_ids": ["C-가", "C-나"]}
+    dfgw.answers[(_DF_ID, None)] = _df(version=3, citation=None, campaign_ids=None)
+    (rec,) = asyncio.run(r.resolve(object(), [{"ref": {"kind": "dynaforge_report", "id": _DF_ID}}], groups=[], user=ME))["refs"]
+    assert rec["ok"] and rec["cite"]["scope"] is None, "자리를 지어내지 않는다"
+
+
+def test_DynaForge_묶음으로_심의를_열면_엔진이_그_항목을_받는다(eng, dfgw, monkeypatch):
+    _caps(monkeypatch, 2)
+
+    async def scenario():
+        out = await m.deliberate_start("묶음 화두", evidence=[_ev_inline("IN-1"), {"ref": {"kind": "dynaforge_bundle", "id": _DF_ID}}],
+                                       ctx=_ctx(ME, "TEAM-A", "CAEG"))
+        await _tick()
+        job = delib_jobs.get(out["job_id"])
+        seen = eng.seen["묶음 화두"].opts["evidence"]
+        assert len(seen) == 2 and seen[1]["tool"] == "report_bundle" and json.loads(seen[1]["result"])["version"] == 3
+        (rec,) = job["evidence_refs"]
+        assert rec["ok"] and rec["kind"] == "dynaforge_report" and "max_stress" not in json.dumps(job["evidence_refs"]), "원장에는 본문이 없다"
+        await _end(eng, job)
+
+    _play(scenario)
+
+
 def test_늦은_참조는_불통으로_뺀다(gw, monkeypatch):
     monkeypatch.setattr(r, "RESOLVE_TIMEOUT_S", 0.05)
     gw.answers["BND-A"] = "slow"
@@ -284,10 +421,10 @@ def test_참조가_없는_시작은_원장이_종전_그대로다(eng, gw, monke
     _play(scenario)
 
 
-def test_열지_않은_kind_는_잡을_만들기_전에_거절한다(eng, gw, monkeypatch):
+def test_열지_않은_kind_는_잡을_만들기_전에_거절한다(eng, gw, later, monkeypatch):
     _caps(monkeypatch, 2)
     with pytest.raises(ValueError, match="kind not opened yet"):
-        asyncio.run(m.deliberate_start("거절", evidence=[{"ref": {"kind": "dynaforge_report", "id": "D1"}}], ctx=_ctx(ME)))
+        asyncio.run(m.deliberate_start("거절", evidence=[{"ref": {"kind": "later_kind", "id": "D1"}}], ctx=_ctx(ME)))
     assert delib_jobs._JOBS == {} and gw.calls == []
 
 
@@ -368,7 +505,7 @@ def test_미리_보기는_상한을_넘으면_까닭을_단다(eng, gw, monkeypa
     assert set(out["over"]) == {"items", "chars"}
 
 
-def test_HTTP_미리_보기는_그_사람의_PAT_로만_푼다(eng, gw, monkeypatch):
+def test_HTTP_미리_보기는_그_사람의_PAT_로만_푼다(eng, gw, later, monkeypatch):
     """/deliberate/subject/confirm 과 같은 규칙 — 공유 비밀 + 신원 머리만으로 이름 붙은 사람의 참조를 풀지 않는다(반대 검토 M5)."""
     from fastapi.testclient import TestClient
     import app as a
@@ -379,7 +516,7 @@ def test_HTTP_미리_보기는_그_사람의_PAT_로만_푼다(eng, gw, monkeypa
     rr = c.post("/deliberate/evidence/resolve", json={"evidence": ev, "user_email": ME, "user_pat": "pat-EXAMPLE", "groups": ["CAEG"]})
     assert rr.status_code == 200 and rr.json()["refs"][0]["ok"] is True
     assert gw.calls[-1] == {"groups": ["CAEG"], "user": ME, "user_pat": "pat-EXAMPLE", "alias": ALIAS, "args": {"bundle_id": "BND-A"}}
-    bad = c.post("/deliberate/evidence/resolve", json={"evidence": [{"ref": {"kind": "dynaforge_report", "id": "D"}}], "user_email": ME,
+    bad = c.post("/deliberate/evidence/resolve", json={"evidence": [{"ref": {"kind": "later_kind", "id": "D"}}], "user_email": ME,
                                                        "user_pat": "pat-EXAMPLE"})
     assert bad.status_code == 422 and "kind not opened yet" in bad.json()["message"]
     assert c.post("/deliberate/evidence/resolve", json={"evidence": ev, "user_email": ME, "user_pat": "p", "x": 1}).status_code == 422

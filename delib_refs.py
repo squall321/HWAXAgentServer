@@ -18,15 +18,20 @@ stepforge_job. 연 차례는 사용자 결정 C2(남의 판을 기다리지 않�
     그림 · 바이너리는 판독 규칙이 없어 빼고 까닭을 남긴다. 항목 하나.
   · stepforge_job → heax-step_forge 의 job_status(job_id=id, full=true)(StepForge app/mcp_server.py — 없는 잡은 도구 오류 '잡 를 찾을 수 없다'). 끝난
     (status done) 잡만 싣는다 — 결과와 그 낡음 표지(result_stale 등)를 JSON 항목 하나로. 판(source_version)은 결과의 잰 때 형상 키(result.job.geo_key)다.
-  · dynaforge_report 는 열지 않았다 — DynaForge 의 DF-01(리포트를 근거로 내는 도구)을 기다린다.
+  · dynaforge_report → heax-kooremapper_mcp 의 report_bundle(bundle_id[, version])(DynaForge 보고서용 묶음 DF-13 — KooRemapper platform/mcp_server/server.py
+    · campaigns/services.bundle_view, 11-22 `87632b12`). id 는 <bundle_id>(마지막 판) 또는 <bundle_id>:<판>(그 판). 묶음 머리 · 기준 줄(basis) · 명세 ·
+    표(tables — 숫자 전부와 리포트 · 케이스 · 파트 열) · 그림 인용 · 바뀐 수(changes_counts)를 JSON 항목 하나로 싣는다(앞 판 대비 바뀐 숫자 목록 ·
+    판 목록 · 출처 목록은 뺀다 — 수와 표에 이미 있다). 판(source_version)은 답의 version, 자리(scope)는 묶음 인용의 scope({campaign_ids}).
+    DynaForge 가 제 인용에 지은 source_kind 낱말 dynaforge_bundle 은 같은 뜻의 별칭으로 받는다(KIND_ALIASES — C1 낱말은 그대로, 12-01).
   · 풀이 실패(권한 · 없음 · 불통 · 답 꼴 다름 · 글이 아님 · 끝나지 않음)는 그 항목을 빼고 evidence_omitted 에 `ref:<kind>:<id> — 까닭`. 심의는 연다.
   · 꼴이 틀린 참조와 열지 않은 kind 는 **잡을 만들기 전에** 거절한다(RefError) — 그대로 열면 그 근거 없이 수 시간을 돈다.
 
 **원장.** 풀이 결과(kind · id · 실렸나 · 항목 수 · 자수 · 지문 · 시각 · 까닭)를 잡 원장 evidence_refs 에 남긴다(본문은 남기지 않는다 — 시작 인자
 파일에는 펼친 근거가 그대로 있어 재기동 · 끊긴 잡의 이어하기가 같은 근거로 돈다). 실린 참조마다 인용 cite {source_platform, source_kind, source_id,
-source_version, scope} 를 단다 — source_version 은 답이 판을 말할 때만(리스크 묶음은 답의 cite.source_version), 아니면 null. scope 는 답이 말하는 자리
-(리스크 묶음은 답의 cite.scope, 없으면 target_key · StepForge 잡은 project_id · RA 파일은 null). deliberate_continue 는 앞 잡의 참조를 다시 풀어 같은
-근거를 싣고, 지문이 앞 잡과 같은지 적는다(previous).
+source_version, scope} 를 단다 — source_version 은 답이 판을 말할 때만(리스크 묶음은 답의 cite.source_version · DynaForge 묶음은 답의 version),
+아니면 null. scope 는 답이 말하는 자리(리스크 묶음은 답의 cite.scope, 없으면 target_key · StepForge 잡은 project_id · RA 파일은 null · DynaForge 묶음은
+그 인용의 {campaign_ids} — 이 kind 만 객체다, 묶음 하나가 캠페인 여럿을 담는다). deliberate_continue 는 앞 잡의 참조를 다시 풀어 같은 근거를 싣고,
+지문이 앞 잡과 같은지 적는다(previous) — 판을 고르지 않은 DynaForge 참조는 그 사이 새 판이 생기면 새 판을 싣고 지문이 다르다고 적는다.
 """
 from __future__ import annotations
 
@@ -41,11 +46,27 @@ import deliberation as _engine   # 근거 본문 고르기(_ev_bodies) · 상한
 
 log = logging.getLogger("agent.refs")
 
+_DF_ID_RE = re.compile(r"[A-Za-z0-9_.-]+(?::[1-9][0-9]{0,8})?")
+
+
+def _df_split(rid: str) -> tuple[str, int | None]:
+    """dynaforge_report id → (bundle_id, 판 또는 None). 끝의 ':<양의 정수>' 만 판이다(꼴은 _ref_of 가 _DF_ID_RE 로 먼저 본다)."""
+    bid, sep, ver = rid.partition(":")
+    return bid, (int(ver) if sep else None)
+
+
+def _df_args(rid: str) -> dict:
+    bid, ver = _df_split(rid)
+    return {"bundle_id": bid, **({"version": ver} if ver is not None else {})}
+
+
 # kind → (게이트웨이 백엔드 키, 도구, 인자를 짓는 함수, 인용의 source_platform). 답을 읽는 함수는 아래 _CHECKS 다(모듈 머리말).
 KINDS: dict[str, tuple] = {
     "risk_bundle": ("heax-hwax_risk", "risk_get_evidence_bundle", lambda rid: {"bundle_id": rid}, "hwax_risk"),
     "reportarchive_file": ("reportarchive", "download_file", lambda rid: {"file_id": rid}, "reportarchive"),
     "stepforge_job": ("heax-step_forge", "job_status", lambda rid: {"job_id": rid, "full": True}, "step_forge"),
+    # source_platform 은 DynaForge 가 제 인용(citation)에 적는 낱말 그대로다(KooRemapper campaigns/services._citation).
+    "dynaforge_report": ("heax-kooremapper_mcp", "report_bundle", _df_args, "dynaforge"),
     # 앞 심의의 결정문(HWAXPortal docs/request-1125 WD-01) — 이 서버의 원장에서 푼다(게이트웨이를 부르지 않는다). id 는 <job_id> 또는
     # <job_id>:decision · :summary(결정문 앞 세 문단) · :full(결정문 + 좌석 발언 전문). 챗이 5만 자 결정문을 도구 인자로 손수 다시 쓰다 출력 한도에서
     # 27% 만 실렸다 — 참조 한 줄로 넘긴다. 볼 수 있는 잡은 주인 · 관리자(풀이에는 소속이 오지 않는다 — 같은 소속의 잡은 본문으로 넘긴다).
@@ -53,10 +74,12 @@ KINDS: dict[str, tuple] = {
 }
 LOCAL_KINDS = frozenset(("delib_job",))     # 게이트웨이를 부르지 않고 이 서버가 푸는 kind
 _DJ_VIEWS = ("decision", "summary", "full")
-# 이름은 정했지만 열지 않은 kind → 까닭(사용자 결정 C2 — 그 플랫폼의 판을 기다린다).
-NOT_OPENED: dict[str, str] = {
-    "dynaforge_report": "DynaForge 의 DF-01(리포트를 근거로 내는 도구)을 기다린다",
-}
+# 이름은 정했지만 열지 않은 kind → 까닭(사용자 결정 C2 — 그 플랫폼의 판을 기다린다). 넷 다 열려 지금은 비었다(12-01 dynaforge_report) — 새 kind 를
+# 이름만 먼저 정할 때 여기에 둔다(잡을 만들기 전에 'kind not opened yet' 로 거절한다).
+NOT_OPENED: dict[str, str] = {}
+# 다른 플랫폼이 같은 근거에 지은 낱말 → 엔진 kind(C1 낱말). 받을 때만 바꾸고 기록 · 인용 · 이어하기는 엔진 kind 로 적는다. DynaForge 는 묶음 인용의
+# source_kind 를 dynaforge_bundle 로 지었다(DF-13) — DynaForge 를 바꾸지 않고 받는 쪽 별칭으로 둔다(HWAXPortal docs/request-1117 R-15, 12-01).
+KIND_ALIASES: dict[str, str] = {"dynaforge_bundle": "dynaforge_report"}
 ID_MAX = 200
 _ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,%d}" % ID_MAX)
 REFS_MAX = 40                   # 한 근거 목록의 참조 수 — 펼친 뒤의 항목 수 상한은 엔진(_EVID_ITEMS)이 건다
@@ -98,6 +121,7 @@ def _ref_of(i: int, it) -> dict | None:
     if sorted(ref) != ["id", "kind"]:
         raise RefError(f"evidence[{i}].ref 는 {{kind, id}} 객체다 — 받은 칸 {sorted(ref)[:5]}")
     kind, rid = ref.get("kind"), ref.get("id")
+    kind = KIND_ALIASES.get(kind, kind) if isinstance(kind, str) else kind
     if not isinstance(kind, str) or kind not in KINDS:
         if kind in NOT_OPENED:
             raise RefError(f"evidence[{i}].ref.kind={kind} 는 아직 열지 않은 kind 다(kind not opened yet — {NOT_OPENED[kind]}). 지금 받는 "
@@ -105,6 +129,8 @@ def _ref_of(i: int, it) -> dict | None:
         raise RefError(f"evidence[{i}].ref.kind 는 {' · '.join(KINDS)} 가운데 하나다 — 받은 값: {str(kind)[:40]!r}")
     if not isinstance(rid, str) or not _ID_RE.fullmatch(rid.strip()):
         raise RefError(f"evidence[{i}].ref.id 는 영문 · 숫자 · _.:- {ID_MAX}자 안의 글이다 — 받은 값: {str(rid)[:40]!r}")
+    if kind == "dynaforge_report" and not _DF_ID_RE.fullmatch(rid.strip()):
+        raise RefError(f"evidence[{i}].ref.id 는 DynaForge 묶음 주소(bundle_id) 또는 <bundle_id>:<판>(1 이상의 정수)이다 — 받은 값: {str(rid)[:40]!r}")
     return {"kind": kind, "id": rid.strip(), **{k: it[k] for k in REF_SIDE if isinstance(it.get(k), str) and it[k].strip()}}
 
 
@@ -268,7 +294,48 @@ def _check_sf_job(rid: str, text: str) -> tuple[list | None, dict]:
                     "_version": _scalar(mark.get("geo_key")), "_scope": _scalar(body.get("project_id"))}
 
 
-_CHECKS = {"risk_bundle": _check_bundle, "reportarchive_file": _check_ra_file, "stepforge_job": _check_sf_job}
+# DynaForge report_bundle 답에서 근거로 싣는 칸 — 묶음 머리 · 기준 줄 · 명세 · 표 · 그림 인용 · 바뀐 수. 앞 판 대비 바뀐 숫자 목록(changes — 판끼리 크게
+# 다르면 크다, 수는 changes_counts · 목록은 report_bundle_diff) · 판 목록(versions) · 출처 목록(sources — 표의 report_id 열 · basis 의 문턱 이름표와 겹친다)은
+# 싣지 않는다. latest_version 은 싣는다 — 옛 판을 고른 참조면 더 새 판이 있다는 표지다.
+_DF_KEEP = ("bundle_id", "version", "latest_version", "label", "campaign_ids", "as_of", "created_at", "basis", "citation", "changes_counts",
+            "spec", "tables", "figures")
+
+
+def _df_scope(body: dict):
+    """묶음의 자리 — 인용 scope 가 {campaign_ids: [글 …]} 꼴이면 그것, 아니면 답의 campaign_ids, 둘 다 아니면 None(지어내지 않는다)."""
+    cite = body.get("citation") if isinstance(body.get("citation"), dict) else {}
+    for ids in ((cite.get("scope") or {}).get("campaign_ids") if isinstance(cite.get("scope"), dict) else None, body.get("campaign_ids")):
+        if isinstance(ids, list) and ids and all(isinstance(x, str) for x in ids):
+            return {"campaign_ids": [x[:64] for x in ids[:50]]}
+    return None
+
+
+def _check_df_bundle(rid: str, text: str) -> tuple[list | None, dict]:
+    """report_bundle(bundle_id[, version]) 답(KooRemapper platform/mcp_server/server.py · campaigns/services.bundle_view) → (항목 하나 또는 None,
+    기록 칸). 판은 답의 version — 판을 고른 참조면 그 판이 와야 한다. 자리는 묶음 인용의 scope({campaign_ids})."""
+    body, why = _body(text, "DynaForge 가")
+    if body is None:
+        return None, {"why": why}
+    bid, want = _df_split(rid)
+    if str(body.get("bundle_id") or "") != bid:
+        return None, {"why": f"다른 묶음이 왔다(요청 {bid} · 답 {str(body.get('bundle_id'))[:60]})"}
+    ver = body.get("version")
+    if isinstance(ver, bool) or not isinstance(ver, int) or not isinstance(body.get("tables"), list):
+        return None, {"why": "답 꼴이 다르다 — {bundle_id, version(정수), tables[…]} 가 아니다"}
+    meta = {"version": ver, **({"latest_version": body["latest_version"]} if _scalar(body.get("latest_version")) is not None else {})}
+    if want is not None and ver != want:
+        return None, {**meta, "why": f"다른 판이 왔다(요청 판 {want} · 답 판 {ver})"}
+    keep = {k: body[k] for k in _DF_KEEP if k in body}
+    name = " ".join(str(body.get("label") or "").split())[:120] or bid
+    item = {"source": f"DynaForge 보고서 묶음 {name} · 판 {ver}", "tool": "report_bundle",
+            "args": json.dumps(_df_args(rid), ensure_ascii=False), "result": json.dumps(keep, ensure_ascii=False, default=str)}
+    # 인용의 source_id 는 묶음 주소다(판은 source_version) — DynaForge 의 제 인용과 같은 꼴. 참조 id(<bundle_id>:<판>)는 기록 id 로 남는다.
+    return [item], {**meta, "items": 1, "chars": len(item["result"]), "fingerprint": fingerprint([item]), "_version": ver,
+                    "_scope": _df_scope(body), "_source_id": bid}
+
+
+_CHECKS = {"risk_bundle": _check_bundle, "reportarchive_file": _check_ra_file, "stepforge_job": _check_sf_job,
+           "dynaforge_report": _check_df_bundle}
 
 
 def _local_delib_job(rid: str, *, user: str, groups) -> tuple[list | None, dict]:
@@ -325,7 +392,7 @@ async def _resolve_one(app, ref: dict, *, groups, user: str, user_pat: str) -> t
         rec["why"] = _why_error(text)
         return None, rec
     ev, got = (_local_delib_job(rid, user=user, groups=groups) if kind == "delib_job" else _CHECKS[kind](rid, text))
-    version, scope = got.pop("_version", None), got.pop("_scope", None)
+    version, scope, source_id = got.pop("_version", None), got.pop("_scope", None), got.pop("_source_id", rid)
     rec.update(got)
     if ev is None:
         return None, rec
@@ -334,7 +401,7 @@ async def _resolve_one(app, ref: dict, *, groups, user: str, user_pat: str) -> t
         rec["fingerprint"] = fingerprint(ev)
     rec["ok"] = True
     # 인용(사용자 결정 C1) — RA 인용의 source_kind 와 같은 낱말. 판 · 자리는 답이 말할 때만(지어내지 않는다)
-    rec["cite"] = {"source_platform": platform, "source_kind": kind, "source_id": rid, "source_version": version, "scope": scope}
+    rec["cite"] = {"source_platform": platform, "source_kind": kind, "source_id": source_id, "source_version": version, "scope": scope}
     return ev, rec
 
 
