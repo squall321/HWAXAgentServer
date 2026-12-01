@@ -9076,13 +9076,15 @@ def _strip_chat_evidence(text: str) -> str:
 
 
 async def run_report_save(app, note: str, history: list, groups: list, user: str = "",
-                          user_pat: str = ""):
+                          user_pat: str = "", report_images: list | None = None):
     """대화 이력 → Report Archive 보고서(결정적). LLM 을 거치지 않고 코드가 blocks 를 만든다.
 
     GLM 이 create_report_draft 를 텍스트로 에코해버리는(도구 미호출) 불안정성을 피하려는 설계 —
     '/심의' 파이프라인이 보고서를 코드로 저장하는 것과 같은 원칙. history 는 포털 계약
     [{"role":"user"|"assistant","content":str}, …] (오래된 것→최신, 이번 /보고서 턴 미포함).
     note 는 사용자가 직접 끌어낸 결론(있으면 권고안 맨 앞).
+    report_images 는 포털이 이 대화의 서버 기록에서 그 사람이 올린 것으로 확인한 그림 주소다(HWAXPortal docs/report-figures RF-43) — 이력 사람
+    항목의 images 가운데 그 안의 것만 보고서 그림 칸으로 싣는다. None(옛 포털)이면 종전처럼 올린 그림을 보지 않는다.
     """
     # '/보고서 정리' → LLM 이 읽고 재구성한 보고서. 기본(원문 보존)은 코드가 결정적으로 만든다.
     # 두 갈래를 둔 이유: 원문 보존은 기록이고 정리본은 판단 자료다. 하나로 합치면 둘 다 어정쩡해진다.
@@ -9118,12 +9120,20 @@ async def run_report_save(app, note: str, history: list, groups: list, user: str
     # 상한(2,000자)은 _ra_blocks 가 나눠서 지킨다. 종전엔 발언당 400자·40건, 질문 전문 1,200자, 결과는 답 6건 × 1,500자,
     # 권고는 마지막 답의 앞 10문단이라, '원문 보존' 보고서에 심의 결정문 한 건이 400자로 들어갔다.
     # 건수 상한(_RA_MINUTES_MAX·_RA_PARAS_MAX — RA 쪽 블록당 한도를 몰라 둔 보호값)에 걸리면 결과 문구에 적는다.
-    minutes = []
+    # 사람이 올린 그림(RF-43) — 그 발화의 회의록 줄 끝에 그림 줄로 더해 아래 attach 가 도구 그림과 같은 길로 올린다. 포털이 확인해 준 주소만이고,
+    # 확인되지 않은 것은 그 자리에 까닭이 남는다(셈은 회의록 상한 안의 것만 — 잘려 나간 발화의 그림은 보고서에 자리가 없다).
+    owned = set(report_images) if report_figures.UPLOADS and isinstance(report_images, list) else None
+    minutes, minute_bad = [], []
     for m in history:
         who = "사용자" if m.get("role") == "user" else "어시스턴트"
         c = str(m.get("content", "")).strip()
+        bad: list = []
+        if owned is not None and m.get("role") == "user":
+            add, bad = report_figures.upload_lines(m.get("images"), owned)
+            c = f"{c}\n{add}".strip() if add else c
         if c:
             minutes.append(f"[{who}] {c}")
+            minute_bad.append(bad)
     _results = bots[:-1] if len(bots) > 1 else bots
     _rec = [p.strip() for p in bots[-1].split("\n\n") if p.strip()] if bots else []
     _cut = [f"{what} {len(v):,}건 중 앞 {cap:,}건" for what, v, cap in
@@ -9166,6 +9176,10 @@ async def run_report_save(app, note: str, history: list, groups: list, user: str
         yield _sse("status", {"step": f"보고서에 실을 그림 {_nfig}장을 Report Archive 에 올리는 중", "tool": None})
         figs = await report_figures.attach(blocks, user_pat=user_pat)
         blocks = figs.blocks
+    _unowned = list(dict.fromkeys(u for b in minute_bad[:_RA_MINUTES_MAX] for u in b))
+    if _unowned:                         # 그 자리에 까닭을 남긴 올린 그림(RF-43) — 찾은 수 · 못 들어간 수에 센다
+        figs = figs or report_figures.Figures(blocks=blocks)
+        figs.add_failed(_unowned, report_figures.NOT_OWNED)
     rid, fail = None, ""
     try:
         tools = await _tools_by_name(app, groups, user=user, user_pat=user_pat)

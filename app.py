@@ -1441,6 +1441,10 @@ class ChatRequest(BaseModel):
     # 이 발화에 올린 그림 — [{name, mime, data(base64 또는 data URL)}]. 아티팩트로 저장해 'user_images' 사건으로 주소를 돌려주고, 챗 서버가
     # 그림을 받으면 이 발화의 그림 조각으로 싣는다(HWAXPortal docs/chat-depth-context T5). 이력 항목은 주소(images)로 다시 온다.
     images: list[dict] = []
+    # '/보고서' 에 실을 사람이 올린 그림 — 포털이 이 대화의 서버 기록(그 사람의 대화 · 답 meta.user_images)에서 확인한 주소만 싣는다(HWAXPortal
+    # docs/report-figures RF-43). 이력 항목의 images 가운데 이 안의 것만 보고서 그림 칸이 되고 밖의 것은 그 자리에 까닭이 남는다. None(옛 포털 · 다른
+    # 턴)이면 종전처럼 올린 그림을 보고서에 싣지 않는다 — 브라우저가 보낸 이력만으로는 남의 그림을 가려내지 못한다.
+    report_images: list[str] | None = None
     # 요청 시점 권한(feat:·plat:) — 포털이 원장으로 계산해 준다(HWAXPortal docs/access-control).
     # 심의·Thinking 트리거 판정은 여기 있으므로 포털이 아니라 이쪽이 막는다. None 은 권한을 모르는
     # 옛 호출이라 막지 않는다(포털은 늘 보낸다) — '안 보냄'과 '권한 없음'을 구분해야 해서다.
@@ -9085,7 +9089,7 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     elif is_report_save(req.message):
         # "/보고서 <선택: 결론>" → 대화 이력을 코드가 blocks 로 만들어 RA 저장(결정적 — LLM 미경유).
         stream = run_report_save(app, strip_report_trigger(req.message), req.history, req.groups,
-                                 req.user_email, req.user_pat)
+                                 req.user_email, req.user_pat, req.report_images)
     elif is_agent_search(req.message, pinned=bool(_persona_keys(req.pinned_agents, req.pinned_agent))):
         # "전문가 뭐 있어" 류 → 추천+분야 요약을 코드가 결정적으로 생성(LLM 나열 절단 방지). 전문가를 고른 대화의 자연어는 그 전문가에게 간다(HA-31).
         stream = run_agent_search(app, strip_agent_trigger(req.message), req.groups)
