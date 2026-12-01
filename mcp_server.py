@@ -282,12 +282,15 @@ _EVID_DESC = (
     "서버가 시작 전에 **부른 사람의 신원으로** 게이트웨이를 불러 풀고 그 자리에 차례대로 펼친다 — kind "
     f"{' · '.join(delib_refs.KINDS)}(risk_bundle 은 리스크 앱 risk_get_evidence_bundle(bundle_id=id) 의 evidence 를 펼치고 지문을 다시 재어 "
     "묶음의 fingerprint 와 다르면 싣지 않는다 · reportarchive_file 은 Report Archive download_file(file_id=id) 의 글 파일(UTF-8 — 그림 · "
-    "바이너리는 싣지 않는다) 한 항목 · stepforge_job 은 StepForge job_status(job_id=id, full=true) 의 끝난(done) 잡 결과 한 항목 · delib_job 은 "
+    "바이너리는 싣지 않는다) 한 항목 · stepforge_job 은 StepForge job_status(job_id=id, full=true) 의 끝난(done) 잡 결과 한 항목 · "
+    "dynaforge_report 는 DynaForge report_bundle 의 보고서용 묶음(기준 줄 · 명세 · 표 · 그림 인용) 한 항목 — id 는 <bundle_id>(마지막 판) 또는 "
+    "<bundle_id>:<판>, DynaForge 인용의 source_kind dynaforge_bundle 도 같은 kind 로 받는다 · delib_job 은 "
     "이 서버 원장의 앞 심의 결정문 한 항목 — id 는 <job_id>(결정문 전문) · <job_id>:summary · <job_id>:full(+ 좌석 발언), 주인 · 관리자만). **앞 심의 "
     "결정문 · 긴 근거 본문을 인자로 다시 쓰지 말고 참조를 넘겨라**(손으로 옮기면 출력 한도에서 잘린다). 권한 · 없음 · "
     "불통 · 글이 아님 · 끝나지 않음으로 못 푼 참조는 빼고 evidence_omitted 에 'ref:<kind>:<id> — 까닭' 으로, 풀이 기록(항목 수 · 자수 · 지문 · "
-    "시각 · 인용 cite{source_platform, source_kind, source_id, source_version, scope})은 잡의 evidence_refs 에 남는다. 꼴이 틀린 참조와 아직 "
-    f"열지 않은 kind({' · '.join(f'{k} — {v}' for k, v in delib_refs.NOT_OPENED.items())})는 시작 전에 거절한다. 크기 · 지문만 미리 보려면 "
+    "시각 · 인용 cite{source_platform, source_kind, source_id, source_version, scope})은 잡의 evidence_refs 에 남는다. 꼴이 틀린 참조"
+    + (f"와 아직 열지 않은 kind({' · '.join(f'{k} — {v}' for k, v in delib_refs.NOT_OPENED.items())})" if delib_refs.NOT_OPENED else "")
+    + "는 시작 전에 거절한다. 크기 · 지문만 미리 보려면 "
     "deliberate_resolve_evidence. "
     # 앞선 과제 인사이트(HWAXPortal docs/project-insight-graph PLAN §7.1 · M3) — 엔진은 포털을 사람 대신 읽지 않는다(PG-8). 호출자가 넘긴다.
     "**앞선 과제 인사이트** — 과제 심의(subject 를 단 심의)면 게이트웨이 insight_find(sp_task, round)로 같은 (과제, 차수)의 앞선 결정 카드를 "
@@ -520,8 +523,10 @@ _A_EVIDENCE = (
     "중요한 것을 앞에 둔다. 호출자 표식은 `source`(결정문의 [e:N] 옆에 찍힌다), 제 번호는 `key`"
     f"(영문 · 숫자 · `_.-`, {_engine._EVID_KEY_MAX}자 — 표지가 [e:N|KEY]). 빠지거나 줄인 항목은 deliberate_status 의 evidence_omitted 에 뜬다. "
     f"참조 — 항목을 {{ref: {{kind, id}}}} 하나로 주면(한 번에 {delib_refs.REFS_MAX}건) 서버가 시작 전에 부른 사람의 신원으로 풀어 그 자리에 "
-    f"펼친다 — kind {' · '.join(delib_refs.KINDS)}(아직 열지 않은 kind {' · '.join(delib_refs.NOT_OPENED)} 와 꼴이 틀린 참조는 시작 전에 거절, 못 "
-    "푼 참조는 evidence_omitted 의 'ref:<kind>:<id> — 까닭'), 크기 · 지문만 미리 보려면 deliberate_resolve_evidence. 앞선 과제 인사이트 — "
+    f"펼친다 — kind {' · '.join(delib_refs.KINDS)}("
+    + (f"아직 열지 않은 kind {' · '.join(delib_refs.NOT_OPENED)} 와 " if delib_refs.NOT_OPENED else "")
+    + "꼴이 틀린 참조는 시작 전에 거절, 못 푼 참조는 evidence_omitted 의 'ref:<kind>:<id> — 까닭' · dynaforge_report 의 id 는 <bundle_id> 또는 "
+    "<bundle_id>:<판>), 크기 · 지문만 미리 보려면 deliberate_resolve_evidence. 앞선 과제 인사이트 — "
     "과제 심의면 insight_find(sp_task, round)로 찾은 같은 (과제, 차수)의 확인 · 반박 카드를 카드마다 {source: '앞선 인사이트 — 검증 대상, "
     "독립 근거 아님', tool: 'insight_get', args: '{\"id\": \"<카드 id>\"}', result: 주장 · 출처 · 상태 · 판} 로 넘길 수 있다 — 범위가 내 소속(aff:) · "
     "조직(org)인 카드만이고 plat: 가 붙은 카드 · 내 초안은 넘기지 않는다. 리스크 심사에는 엔진이 그 항목을 뺀다. 전문은 deliberate_jobs 의 "
@@ -1793,8 +1798,9 @@ _A_RESOLVE_EVIDENCE = ("미리 볼 근거 — deliberate_start 의 evidence 와 
                        "잡을 만들지 않고 본문을 돌려주지 않는다. 답 — refs(참조마다 kind · id · ok · items · chars · fingerprint · "
                        "bundle_fingerprint · at · why), inline(본문 항목 수 · 자수), expanded(펼친 뒤 항목 수 · 자수 · 지문), limits(지금 걸리는 "
                        "근거 상한 — deliberate_jobs 의 limits 와 같다), over(상한을 넘으면 그 까닭), omitted(시작하면 evidence_omitted 에 실릴 줄). "
-                       f"받는 kind — {' · '.join(delib_refs.KINDS)}. 꼴이 틀린 참조 · 아직 열지 않은 kind({' · '.join(delib_refs.NOT_OPENED)})는 "
-                       "시작과 같은 글로 거절한다. 미리 본 뒤 묶음이 바뀌면 시작할 때의 지문이 달라진다(시작이 다시 푼다)."),
+                       f"받는 kind — {' · '.join(delib_refs.KINDS)}. 꼴이 틀린 참조"
+                       + (f" · 아직 열지 않은 kind({' · '.join(delib_refs.NOT_OPENED)})" if delib_refs.NOT_OPENED else "")
+                       + "는 시작과 같은 글로 거절한다. 미리 본 뒤 묶음이 바뀌면 시작할 때의 지문이 달라진다(시작이 다시 푼다)."),
           annotations=_READ_WORLD)
 async def deliberate_resolve_evidence(evidence: Annotated[list[dict], Field(description=_A_RESOLVE_EVIDENCE, json_schema_extra=_X_EVIDENCE)],
                                       ctx: Context | None = None) -> dict:
