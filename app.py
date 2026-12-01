@@ -119,6 +119,7 @@ import offload as _offload   # 토큰 절감 2판 — 위임 · 절 초안 · �
 import publish_token as _publish_token   # RA 게시 확인 토큰을 턴 밖으로 나가는 글에서 가린다(확인 카드 — 사용자 결정 10-31 '내보내는 곳만 가린다')
 import onto_links as _onto   # 코어 어휘표 ontology 칸 — 챗 고정 몫 · 규칙 ⑧ · 입구 표지(HWAXPortal docs/ontology-first)
 import purposes as _purposes   # 게이트웨이 목적 묶음 표(/tools-map purposes) — 챗 목적 예산 · 좌석 · 위임 · 루틴 그림자(HWAXPortal docs/mcp-modernize M3)
+import local_folder as _local_folder   # 웹 챗 「내 PC 폴더」 — 브라우저가 실행하는 local_* 도구 · 기다리는 호출 표(HWAXPortal docs/local-workspace)
 from langgraph.errors import GraphRecursionError
 from langgraph.prebuilt import create_react_agent
 from pydantic import BaseModel
@@ -1459,6 +1460,9 @@ class ChatRequest(BaseModel):
     # (CLAUDE_CHAT_MODELS · CLAUDE_CHAT_EFFORTS) 밖이면 기본으로 돈다(_claude_choice). 비면 박스 기본이다. Claude 턴이 아니면 읽지 않는다.
     claude_model: str = ""
     claude_effort: str = ""
+    # 사람이 웹 챗에서 연 PC 폴더(HWAXPortal docs/local-workspace §2.2) — {name ≤200자, write}. 포털이 박스 스위치 · feat:local-folder · 세션 요청일 때만
+    # 싣는다. 있으면 그 턴의 챗 에이전트에만 local_* 를 묶는다(_agent_stream → local_folder.TURN). 띵킹 · 심의 · 루틴은 읽지 않는다.
+    local_folder: _local_folder.FolderReq | None = None
 
 
 # 기능 권한 이름(사람용) — 포털 access.yaml 의 label 과 같다.
@@ -1906,6 +1910,14 @@ def _learn_ids(text) -> None:
     if src is None or len(src) >= _turn_ids_max():
         return
     src |= _int_tokens(text)
+
+
+def _local_result(text: str) -> str:
+    """PC 폴더 도구(local_*)가 브라우저에서 받은 글 — 그 사람 파일의 정수는 출처 있는 값이다(유령 ID 막이 — 그 파일의 id 로 다음 게이트웨이 조회가
+    막히지 않게). 도구 코루틴 안에서 부른다(_learn_ids 주석). 길이는 자르지 않는다 — 창을 넘으면 루프 맞추기(_loop_fit_prompt)가 줄인다(HWAXPortal
+    docs/local-workspace LW-13)."""
+    _learn_ids(text)
+    return text
 
 
 # ── 재촉 → 이어하기 ─────────────────────────────────────────────────────────
@@ -4601,7 +4613,9 @@ def _confirm_class(name, args=None) -> tuple:
     꼴도, _named)는 인자로 가른다 — 메서드가 GET · HEAD 가 아니면 운영자 목록 · 주문 말과 상관없이 늘 카드(confirm)다(HWAXPortal docs/core-link
     §7 — 게이트웨이가 사람 단언을 실어 StepForge 온톨로지에 쓴다). GET · HEAD 는 종전 판정 그대로다."""
     n = str(name or "").strip().lower()
-    if not n:
+    if not n or n in _local_folder.NAMES:
+        # PC 폴더 도구는 관문 밖이다 — 쓰기 · 받기는 브라우저가 한 건마다 화면 카드로 묻는다(HWAXPortal docs/local-workspace LW-4, 두 번 묻지 않게).
+        # 박스 운영자 목록에 'write' 같은 맨 이름이 들어와도 꼬리 맞춤(_write)에 걸리지 않게 이름으로 먼저 뺀다.
         return None, ""
     if _rest_write(n, args):
         return "confirm", _AGENT_REST_BRIDGE[0]
@@ -5532,12 +5546,16 @@ async def _agent_for(app: FastAPI, groups: list[str], pinned: list[str] | None =
     # ⚠ 고른 챗 모델(Claude 턴 — _turn_claude)도 키에 든다 — 빼면 기본 챗 길로 지은 에이전트를 Claude 사람이 재사용하거나 그 반대가 된다.
     #   Claude 턴에만 칸이 하나 붙고(자격증명 해시 앞) 기본 턴의 키는 종전 그대로다. 사람이 고른 쌍(_turn_claude_pick)이 있으면 그 칸이
     #   'claude:<모델>:<effort>' 다 — 에이전트는 지을 때의 LLM 을 묶으므로 쌍마다 따로다(CC-8).
+    # ⚠ PC 폴더(HWAXPortal docs/local-workspace)도 키에 든다 — 폴더를 연 턴만 ('local', 쓰기) 칸이 붙는다(자격증명 해시 앞 — 강등 저장이 마지막 칸을
+    #   갈아 끼운다). 빼면 폴더 턴의 에이전트(local_* 를 묶은)를 폴더 없는 턴이 재사용하거나, 쓰기를 끈 턴이 local_write 를 받는다. 폴더 없는 턴의
+    #   키는 종전 그대로다. 스냅샷 폴백 키에는 넣지 않는다 — 스냅샷은 게이트웨이 원본 목록이고 local_* 는 고른 뒤에 덧붙인다(_local_folder.bind).
     key = (frozenset(groups), pin_key, q_key,
            tuple(sorted(sources)) if sources is not None else None,
            (user or "").strip().lower(),
            _onto_entries(),
            bool(allow_panels),
            *((_claude_key_slot(),) if _turn_claude.get() is not None else ()),
+           *_local_folder.key_slot(),
            hashlib.sha256((user_pat or "").encode()).hexdigest()[:16])
     # 스냅샷 폴백도 표지별로 — 섞이면 같은 구멍이다. 입구 쌍도 든다 — 없으면 입구를 켠 뒤 게이트웨이가 불통일 때 켜기 전에 지은(표지 없는) 묶음이
     # 규칙 ⑧ 과 함께 돌았다(반대 검토 11-02 — HWAXPortal docs/ontology-first OF-24). 입구가 다를 때 지은 스냅샷은 쓰지 않는다(그 턴은 도구 없이 돈다).
@@ -5556,7 +5574,7 @@ async def _agent_for(app: FastAPI, groups: list[str], pinned: list[str] | None =
         tools = await _aio.to_thread(_select_tools, list(hit._hwax_raw), query, pinned, first, core_names, prefer)
         names = tuple(getattr(t, "name", "") for t in tools)
         if names != hit._hwax_tools:
-            agent = create_react_agent(_turn_chat_llm(app), tools, prompt=_loop_fit_prompt)
+            agent = create_react_agent(_turn_chat_llm(app), _local_folder.bind(tools), prompt=_loop_fit_prompt)
             agent._hwax_tools, agent._hwax_raw = names, hit._hwax_raw
             agent._hwax_at = getattr(hit, "_hwax_at", time.time())     # 원본 목록을 받은 때 — 수명은 그때부터 센다
             cache.pop(key)
@@ -5652,7 +5670,9 @@ async def _agent_for(app: FastAPI, groups: list[str], pinned: list[str] | None =
             app.state.tool_load_error.pop(frozenset(groups), None)
         # 모델 호출마다 쌓인 메시지를 재어 창을 넘으면 오래된 도구 결과부터 줄인다(_loop_fit_prompt — 넓은 창). agent 노드
         # 안에서 줄인다 — pre_model_hook 은 별도 노드라 왕복마다 그래프 단계를 하나 더 쓴다(AGENT_RECURSION_LIMIT 주석).
-        agent = create_react_agent(_turn_chat_llm(app), tools, prompt=_loop_fit_prompt)   # 챗 전용 LLM(있으면) · Claude 턴은 Claude
+        # PC 폴더를 연 턴은 고른 게이트웨이 도구 뒤에 local_* 를 덧붙인다(_local_folder.bind — 게이트웨이와 상관없이, 도구를 못 받은 턴에도). 아래
+        # _hwax_tools 는 게이트웨이 몫만 적는다 — HA-01 의 '잘라 만든 에이전트' 판정(원본 수 > 묶인 수)과 '분야 도구 우선 바인딩' 칩이 그 수를 본다.
+        agent = create_react_agent(_turn_chat_llm(app), _local_folder.bind(tools), prompt=_loop_fit_prompt)   # 챗 전용 LLM(있으면) · Claude 턴은 Claude
         # 실제로 묶인 도구 이름을 달아 둔다. 호출부가 "N종 우선 바인딩" 같은 말을 하려면
         # **묶인 것**을 알아야 하는데, prefer 는 그룹 필터 없는 /tools-map(465종)에서 뽑은
         # 이름이라 그 사용자에게 없는 도구가 섞일 수 있다(CAEG 헤더로는 8종만 온다).
@@ -7742,6 +7762,9 @@ async def _agent_stream(app: FastAPI, req: ChatRequest) -> AsyncIterator[bytes]:
     atok = _chat_affinity.set(_affinity_key(req))      # 이 턴의 챗 LLM 호출 대화 머리(W-1) — 턴의 태스크에만
     ctok = _turn_claude.set(claude) if claude is not None else None     # 이 턴의 챗 모델(Claude) — 턴의 태스크에만
     ptok = _turn_claude_pick.set(_claude_choice(app, req)) if claude is not None else None   # 고른 (모델, effort, 알림) — 캐시 열쇠 · meta
+    # 사람이 연 PC 폴더(HWAXPortal docs/local-workspace) — 이 턴의 태스크에만. 이 길(일반 챗)만 세운다 — 띵킹 · 심의 · 루틴에는 local_* 가 없다.
+    _lf = _local_folder.turn_for(getattr(req, "local_folder", None), getattr(req, "user_email", ""), finish=_local_result)
+    ltok = _local_folder.TURN.set(_lf) if _lf is not None else None
     try:
         async for chunk in turn:
             yield chunk
@@ -7752,6 +7775,11 @@ async def _agent_stream(app: FastAPI, req: ChatRequest) -> AsyncIterator[bytes]:
             _turn_claude.reset(ctok)
         if ptok is not None:
             _turn_claude_pick.reset(ptok)
+        if ltok is not None:
+            try:
+                _local_folder.TURN.reset(ltok)
+            except ValueError:   # 다른 문맥에서 닫혔다 — 그 문맥은 곧 버려진다
+                pass
         if tok is not None:
             try:
                 _external_llm.ctx_override.reset(tok)
@@ -8039,6 +8067,10 @@ async def _agent_stream_turn(app: FastAPI, req: ChatRequest, box: dict | None = 
             turn_notes += ("\n\n[중요] 이번 턴에는 사용 가능한 도구가 하나도 없다(게이트웨이 연결 실패). "
                            "도구를 호출하겠다고 말하지 말고, 도구 없이 답할 수 있는 범위만 답한 뒤 "
                            "도구가 필요하다면 '도구 연결이 복구되면 다시 시도해 달라'고 알려라.")
+        # 사람이 연 PC 폴더(HWAXPortal docs/local-workspace §2.3) — 이 턴의 안내 한 줄. 시스템 메시지 밖(turn_notes)에 둔다 — 고정 앞부분(W-3)을
+        # 흔들지 않게. 폴더 이름은 정리해서 싣는다(local_folder.clean_name).
+        if _local_folder.TURN.get() is not None:
+            turn_notes += _local_folder.note(_local_folder.TURN.get(), gateway_down=bool(_tool_err))
         # 앱 지정이면 도구 이름 20~30개를 나열하지 않는다 — 프롬프트가 이름 목록으로 뒤덮이면
         # 모델이 무엇을 왜 쓰는지보다 목록 훑기에 예산을 쓴다. 앱 이름과 개수만 말하고,
         # 실제 강제는 바인딩 우선순위(pin)가 담당한다.
@@ -8284,7 +8316,8 @@ async def _agent_stream_turn(app: FastAPI, req: ChatRequest, box: dict | None = 
         # 지어내거나 다른 잡을 이어 거는 길을 닫는다. 막은 호출은 조회한 것으로 남기지 않는다(호출 → turn_calls 의 그 항목).
         _hold = False
         _held_at: dict = {}
-        _evs = _confirm_events(_timed_events(agent.astream_events(inputs, version="v2", config=_cfg)))
+        # local_folder.live — 이 흐름이 도는 동안만 PC 폴더 도구가 브라우저 답을 기다린다(뒤의 ainvoke 길은 사건을 흘릴 곳이 없다)
+        _evs = _confirm_events(_timed_events(_local_folder.live(agent.astream_events(inputs, version="v2", config=_cfg))))
         async for event in _evs:
             kind = event["event"]
             if kind == "on_chat_model_start":
@@ -8340,6 +8373,10 @@ async def _agent_stream_turn(app: FastAPI, req: ChatRequest, box: dict | None = 
                                                       "실었습니다 — 그 결과의 뒷부분은 모델이 보지 못했습니다. 조건을 좁혀 "
                                                       "나눠 조회하면 다 볼 수 있습니다.",
                                            "knob": "TOOL_RESULT_MAX"})
+            elif kind == "on_custom_event" and event.get("name") == _local_folder.EVENT:
+                # PC 폴더 도구(local_*)가 브라우저에 맡긴 호출 — 곧바로 흘린다. 도구는 포털이 넘길 POST /local/result 의 답을 기다린다(그동안
+                # _pinged_stream 의 ping 이 흘러 중계의 침묵 한도에 걸리지 않는다 — HWAXPortal docs/local-workspace §2.2 · LW-2).
+                yield _sse(_local_folder.EVENT, event.get("data") or {})
             elif kind == "on_custom_event" and event.get("name") == _status_wait_mod.EVENT:
                 # 상태 도구의 코드 기다림(HA-28) — 도구가 도는 동안 진행 줄을 흘린다. tool 은 비운다(서버 사본 활동 · 다음 턴 근거에 섞이지 않게).
                 yield _sse("status", _status_wait_mod.frame(event.get("data") or {}))
@@ -9109,6 +9146,18 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     if not (is_sim_deliberation(req.message) or is_test_plan(req.message) or is_deliberation(req.message)):
         stream = _pinged_stream(stream)      # 심의(_detach_stream)는 이미 ping 을 낸다
     return StreamingResponse(stream, media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/local/result")
+async def post_local_result(body: _local_folder.ResultReq):
+    """PC 폴더 도구의 답(HWAXPortal docs/local-workspace §2.2) — 포털이 브라우저의 결과에 검증된 주체의 이메일을 붙여 넘긴다. 이벤트 루프에서 돈다
+    (기다리는 도구의 Future 를 같은 루프에서 넘긴다). 모르는 id · 기한 지남 · 다른 사람의 호출은 같은 404 다(있는지 없는지 가르지 않는다)."""
+    got = _local_folder.resolve(body.id, body.user_email, body.ok, body.text, body.error)
+    if got == "ok":
+        return {"ok": True}
+    if got == "already":
+        return JSONResponse({"code": "already"}, status_code=409)
+    return JSONResponse({"code": "unknown_call"}, status_code=404)
 
 
 class ExpertsRequest(BaseModel):
@@ -11266,6 +11315,9 @@ def health() -> dict:
         "status_wait": _status_wait_mod.health(),
         # 확인 관문(HA-29) — 켜짐 · 운영자 목록을 읽었나(loaded 가 거짓이면 잡 시작 바닥 목록만 돈다 — 형제 리포 경로부터) · 살아 있는 카드 수 · 셈
         "confirm_gate": _confirm_health(),
+        # 웹 챗 「내 PC 폴더」 — 손잡이(CHAT_LOCAL_FOLDER) · 브라우저 답을 기다리는 호출 · 기동 뒤 낸 호출 · 기한 지남 · 결과 창구가 거절한 답(404 · 409).
+        # timeouts 와 rejected 가 함께 오르면 브라우저는 답하는데 이 서버가 받지 않는다(포털이 실은 사람 · id 가 어긋난다 — HWAXPortal docs/local-workspace)
+        "local_folder": _local_folder.health(),
         # 다른 허브 id 막이 — 손잡이(CHAT_XHUB_ID_GATE)와 기동 뒤 막은 호출 수(HWAXPortal docs/request-1030 HA-30 · design-integration C-8). 재시험
         # OT-07 은 이 수와 로그의 '[gate] … 다른 허브 id' 줄을 함께 본다.
         "xhub_gate": _xhub_gate_health(),
