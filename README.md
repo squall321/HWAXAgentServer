@@ -1128,7 +1128,7 @@ Nothing here changes a seat, a tool or the "nobody owns this" outcome.
 - **Shared secret** for the windows below (`seat_box`): the `Authorization` value of the gateway connection in `MCP_CONFIG`
   (`Bearer <GW_TOKEN>` — the portal's `GATEWAY_SHARED_TOKEN`, the same form as the gateway's `/search-eval`). No secret →
   503, wrong → 401. Not loopback-only like `/drain` · `/limits`: they hand out question text or call AIDataHub hundreds of times.
-- `POST /seat-eval {items: [{qid, q, expert?}] (1–50), layers?, run?, concurrency? (1–4), summon_k?}` — per query, the
+- `POST /seat-eval {items: [{qid, q, expert?}] (1–50), layers?, run?, concurrency? (1–4), summon_k?, onto?}` — per query, the
   layers `rec` (`recommend_agents(q, top_k=40)` as returned: operators included and marked `op`, `score` · `desc_match` ·
   `matched_*` · `low_confidence`), `discover` (`deliberation._discover(tools, q, N_PERSONAS)` — default top_k, so the
   first seats can come short after operators are dropped), `summon` (`thinking._summon(tools, q, THINK_CANDIDATES)`, or
@@ -1148,6 +1148,14 @@ Nothing here changes a seat, a tool or the "nobody owns this" outcome.
   `recommend_svc.py`, AIDataHub version · build · embedder slot (version and build are fixed per deploy), field-terms
   sha, pool fingerprint (keys · updated_at), core-vocab fingerprint, tool-map sha, the selection knobs. With `run`,
   every item is appended to `runs/<run>.jsonl` without the question text.
+  **`onto`** (portal docs/expert-ontology O0b · gate G-EO2) picks AIDataHub's ontology signal for this request only,
+  whatever `SEAT_ONTO` says: absent or `off` = the request and answer above, unchanged. `rank` is passed where the engine
+  passes `SEAT_ONTO=rank` — `rec`, `discover`, the first `summon`, `axes` (not `counter`, not a referral hop: `summon_k`
+  with `onto` is a 422). `shadow` is for the `rec` layer only (422 otherwise) — its order is the off order, and engine
+  functions given `shadow` would write the eval queries into the box's real-use shadow log. With `onto`, each `rec` row
+  carries the signal it got (`onto: {objects, strong, weak, bonus}`), `rec.onto` the answer's stats
+  (`mode · entities · agents · applied · verdict`), the answer `onto`, and the box record lines `onto`. A
+  `recommend_agents` without the `onto` argument (old AIDataHub/gateway) is a 503 before any tool is called.
 - **Eval sets** — `python -m tools.seat_evalset build [--experts ../ExpertAgents] [--c-queries <AIDataHub ko-search
   queries.jsonl>] [--pool-file <keys>] [--seed 20261031]` writes `A.jsonl` (600 authored confusions from
   `routing.anti_examples` `# → target` comments, filters L1 · L2 (the answer's key or a name piece — the Korean and English
@@ -1179,6 +1187,16 @@ Nothing here changes a seat, a tool or the "nobody owns this" outcome.
   names any fingerprint field that differs across **every batch** of both runs (`off:`/`on:` for drift inside a run; same
   day, same pool — L8). Report keeps every batch fingerprint and warns on drift inside a run. dev is a smoke; the verdict
   is measured on cae00 (C-31).
+  **Ontology arms** — `run … --onto rank,shadow` (absent = everything above, byte for byte). Each batch is sent as before
+  (off — same body, same `<set>.results.jsonl`), then right after it once per arm, so the arms see the same pool at the
+  same time (L8): `rank` with the off layers into `<run>/onto-rank/`, `shadow` with `rec` only into `<run>/onto-shadow/`.
+  Arms go to A · H · N only — not C (card-derived queries name the card's own linked objects, so its owner, the answer,
+  gets the bonus: a leak), not P (a referral hop the engine does not give the signal), not T. `onto.json` (also `python -m tools.seat_eval onto <run> [--split]`) pairs each arm with off per qid —
+  the same metrics, McNemar, branch · band groups — for `rank` and for `re40` (the shadow top 40 re-sorted by score +
+  bonus, the shadow log's formula; outside 40 is unknown — that part is `rank`), plus how far the signal reached:
+  `with_entities` (queries where an object was found), `signal_rows`, `answer_signal`, `applied`, `verdict`. An arm
+  folder has `arm` in its `run.json`: `report` · `compare` read it as is, `bands` refuses it (bands come from B0 off).
+  Arm latency lands in the "repeat" cell (off sent the query first) — latency is not compared by arm.
 - **Real-use questions (E5-2, off by default)** — `SEAT_QUESTIONS_COLLECT=1` on the box (the user's permission comes first,
   like the tool-search query collection) records the first utterance of a pinned-expert chat, thinking questions, the
   topic of a deliberation opened with given seats (web `delib_opts.personas` · MCP `deliberate_start(personas)`; not a
@@ -1209,7 +1227,8 @@ Nothing here changes a seat, a tool or the "nobody owns this" outcome.
   text, time or question hash (the date is the file name). Old files are also removed when `/health` is read. Every
   failure is swallowed — selection is untouched.
 
-Tests: `tests/test_seat_evalset.py`, `tests/test_seat_eval_window.py`, `tests/test_seat_questions.py`, `tests/test_persona_links.py`
+Tests: `tests/test_seat_evalset.py`, `tests/test_seat_eval_window.py`, `tests/test_seat_eval_onto.py`, `tests/test_seat_questions.py`,
+`tests/test_persona_links.py`
 (`HWAX_PORTAL_ROOT` · `HWAX_GATEWAY_ROOT` point the sibling-file check at unmerged work trees).
 
 ### Images (portal docs/chat-depth-context T5)

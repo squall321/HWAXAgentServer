@@ -22,6 +22,15 @@ LLM 겹(심의가 돌지 않을 때만 — GLM 을 함께 쓴다) —
 
 공유 비밀 · 박스 자리는 seat_box 다(게이트웨이 연결의 Authorization 그대로 — 게이트웨이 /search-eval 과 같은 꼴). 기록은 리포 밖 박스 자리
 (box_dir()/runs)에 질의 글 없이 남는다. 한 번에 하나만 돈다(AIDataHub 를 수백 번 부른다).
+
+온톨로지 갈래(onto — HWAXPortal docs/expert-ontology O0b · 관문 G-EO2) — 요청에 onto 를 주면 그 값을 추천 호출에 넘긴다. 주지 않으면(또는
+off) 요청 · 응답이 종전 그대로다. 박스 스위치 SEAT_ONTO 와 상관없이 요청이 고른다 — 같은 박스에서 끈 쪽과 켠 쪽을 함께 잰다.
+  rank      엔진이 SEAT_ONTO=rank 에서 넘기는 자리 그대로 — rec · discover · 첫 소집(summon) · axes. 반대 좌석(counter) · 위임 홉(summon_k)에는
+            엔진도 넘기지 않는다(그래서 summon_k 와 함께 주면 거절한다)
+  shadow    rec 겹에만 — 순위는 끈 쪽과 같고 줄마다 덧점(onto)만 실린다. 엔진 함수에 shadow 를 넘기면 박스의 실사용 그림자 기록
+            (PERSONA_SHADOW_LOG)에 평가 질의가 섞이므로 다른 겹과 함께 주면 거절한다
+켠 요청은 rec 의 줄마다 받은 신호(objects · strong · weak · bonus)와 응답의 온톨로지 통계(entities · agents · applied · verdict)를 싣는다.
+도구가 onto 인자를 모르면(옛 AIDataHub · 게이트웨이) 부르지 않고 503 이다 — 모르는 인자는 추천을 통째로 실패시킨다.
 """
 from __future__ import annotations
 
@@ -46,8 +55,11 @@ _NEEDS = {"screen": ("summon",), "judge": ("summon", "screen"), "counter": ("dis
 REC_K = 40                      # 심의 전 미리보기(EXPERT_CANDIDATE_TOP_K)와 같은 깊이 — 운영자를 포함한 순위 40
 MAX_ITEMS = 50                  # 한 요청의 질의 수 상한 — 러너가 나눠 보낸다
 MAX_Q = 4000
-_FIELDS = ("items", "layers", "run", "concurrency", "summon_k")
+_FIELDS = ("items", "layers", "run", "concurrency", "summon_k", "onto")
 _ITEM_FIELDS = ("qid", "q", "expert")
+ONTO_MODES = ("shadow", "rank")  # 온톨로지 갈래 — 주지 않거나 off 면 종전 그대로(AIDataHub recommend_agents 의 onto)
+_ONTO_SIG = ("objects", "strong", "weak", "bonus")
+_ONTO_STATS = ("mode", "entities", "agents", "applied", "verdict")
 _RUN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # 겹 차례 — 소집 · 예심이 그 질의의 첫 추천 호출이다(실제 띵킹과 같다). 응답의 layers 는 LAYERS 차례 그대로 싣는다.
 _RUN_ORDER = ("summon", "screen", "rec", "discover", "tools", "judge", "counter", "axes")
@@ -162,6 +174,15 @@ def check(body) -> tuple[dict | None, str]:
     sk = body.get("summon_k")
     if sk is not None and (not isinstance(sk, int) or isinstance(sk, bool) or not 1 <= sk <= REC_K):
         return None, f"summon_k 는 1 ~ {REC_K} 의 정수다"
+    onto = body.get("onto")
+    onto = "" if onto in (None, "off") else onto
+    if onto and onto not in ONTO_MODES:
+        return None, f"onto 는 {['off', *ONTO_MODES]} 가운데 하나다"
+    if onto and sk is not None:
+        return None, "onto 는 첫 소집에만 넘긴다 — 위임 홉(summon_k)과 함께 쓰지 않는다(실제 띵킹도 첫 소집에만 넘긴다)"
+    if onto == "shadow" and eff != {"rec"}:
+        return None, ("onto=shadow 는 rec 겹에만 — 다른 겹은 순위가 끈 쪽과 같고, 엔진 함수에 넘기면 박스의 실사용 그림자 기록에 평가 질의가 "
+                      "섞인다")
     seen, clean = set(), []
     for i, it in enumerate(items):
         if not isinstance(it, dict):
@@ -179,7 +200,7 @@ def check(body) -> tuple[dict | None, str]:
         seen.add(qid)
         clean.append({"qid": qid, "q": q.strip(), "expert": ex})
     order = [x for x in LAYERS + LLM_LAYERS if x in eff]
-    return {"items": clean, "layers": order, "run": run, "concurrency": conc, "summon_k": sk}, ""
+    return {"items": clean, "layers": order, "run": run, "concurrency": conc, "summon_k": sk, "onto": onto}, ""
 
 
 # ── 겹 ───────────────────────────────────────────────────────────────────────
@@ -196,10 +217,11 @@ def _tool_failed(raw) -> str:
     return ""
 
 
-async def _rec(tools: dict, q: str) -> dict:
+async def _rec(tools: dict, q: str, onto: str = "") -> dict:
+    """추천 그대로. onto 를 주면(온톨로지 갈래) 그 값을 넘기고 줄마다 받은 신호와 응답의 온톨로지 통계를 싣는다 — 비면 종전 그대로다."""
     from deliberation import _call, _first_dict, _parse_json, is_operator  # noqa: PLC0415 — 순환 import 회피(늦은 로드)
     t0 = time.monotonic()
-    raw = await _call(tools, "recommend_agents", {"q": q, "top_k": REC_K})
+    raw = await _call(tools, "recommend_agents", {"q": q, "top_k": REC_K, **({"onto": onto} if onto else {})})
     bad = _tool_failed(raw)
     d = None if bad else _parse_json(raw)
     if isinstance(d, list):
@@ -217,19 +239,30 @@ async def _rec(tools: dict, q: str) -> dict:
                        "matched_records": it.get("matched_records"), "matched_sections": it.get("matched_sections"),
                        "matched_samples": it.get("matched_samples"), "low_confidence": bool(it.get("low_confidence")),
                        "op": is_operator(key)})
-    return {"ranked": ranked, "ranked_total": d.get("ranked_total"), "fallback": bool(d.get("fallback")),
-            "low_confidence": any(r["low_confidence"] for r in ranked), "ms": _ms(t0)}
+        if onto and isinstance(it.get("onto"), dict):
+            ranked[-1]["onto"] = {k: it["onto"].get(k) for k in _ONTO_SIG}
+    out = {"ranked": ranked, "ranked_total": d.get("ranked_total"), "fallback": bool(d.get("fallback")),
+           "low_confidence": any(r["low_confidence"] for r in ranked), "ms": _ms(t0)}
+    if onto:
+        st = d.get("onto")
+        out["onto"] = {k: st.get(k) for k in _ONTO_STATS} if isinstance(st, dict) else None
+    return out
 
 
-async def _discover_layer(tools: dict, q: str) -> dict:
+async def _discover_layer(tools: dict, q: str, onto: str = "") -> dict:
     import deliberation  # noqa: PLC0415
     t0 = time.monotonic()
-    seats = await deliberation._discover(tools, q, deliberation.N_PERSONAS)
+    if onto:        # 엔진의 첫 좌석과 같은 자리(SEAT_ONTO) — 비면 종전 호출 그대로
+        seats = await deliberation._discover(tools, q, deliberation.N_PERSONAS, onto=onto)
+    else:
+        seats = await deliberation._discover(tools, q, deliberation.N_PERSONAS)
     return {"seats": [s["key"] for s in seats], "want": deliberation.N_PERSONAS, "ms": _ms(t0)}
 
 
-async def _summon_layer(tools: dict, q: str, k: int) -> list[dict]:
+async def _summon_layer(tools: dict, q: str, k: int, onto: str = "") -> list[dict]:
     import thinking  # noqa: PLC0415
+    if onto:        # 띵킹 첫 소집과 같은 자리(SEAT_ONTO) — 비면 종전 호출 그대로
+        return await thinking._summon(tools, q, k, set(), onto=onto)
     return await thinking._summon(tools, q, k, set())
 
 
@@ -319,15 +352,15 @@ async def _counter_layer(app, tools: dict, q: str, seated: list[str]) -> dict:
             "ms": _ms(t0)}
 
 
-async def _axes_layer(app, appmod, tools: dict, q: str) -> dict:
+async def _axes_layer(app, appmod, tools: dict, q: str, onto: str = "") -> dict:
     """안 4 — 심의 전 미리보기의 _seat_axes 를 그 질문 한 줄을 대화로 주어 그대로 부른다. 축마다 추천 앞 3명(운영자 뺌)을 함께 낸다
-    (/deliberate/experts 의 axis.seats 와 같은 셈)."""
+    (/deliberate/experts 의 axis.seats 와 같은 셈 — 미리보기는 축 질의에도 SEAT_ONTO 를 넘기므로 onto 도 같이)."""
     from deliberation import _call, _first_dict, _parse_json, is_operator  # noqa: PLC0415
     t0 = time.monotonic()
     axes = await appmod._seat_axes(app.state.llm, tools, q, [{"role": "user", "content": q}])
     out = []
     for a in axes:
-        raw = await _call(tools, "recommend_agents", {"q": a["phrase"], "top_k": 8})
+        raw = await _call(tools, "recommend_agents", {"q": a["phrase"], "top_k": 8, **({"onto": onto} if onto else {})})
         d = _parse_json(raw) if not _tool_failed(raw) else None
         items = (d.get("agents") or []) if isinstance(d, dict) else (d if isinstance(d, list) else [])
         keys = []
@@ -361,16 +394,19 @@ def _first_time(q: str) -> bool:
     return first
 
 
-async def _one(app, appmod, tools: dict, it: dict, layers: list, summon_k: int, pool: set | None) -> dict:
+async def _one(app, appmod, tools: dict, it: dict, layers: list, summon_k: int, pool: set | None, onto: str = "") -> dict:
     q, out = it["q"], {"qid": it["qid"]}
     first = _first_time(q) if q else False
     cands: list = []
     screened: list = []
+    # 엔진 함수(첫 좌석 · 첫 소집 · 축)에는 rank 만 넘긴다 — shadow 는 rec 겹에만 온다(check). 엔진 함수에 shadow 를 넘기면 그 함수가 박스의
+    # 실사용 그림자 기록에 적는다(persona_links.shadow_onto).
+    eng = onto if onto == "rank" else ""
 
     async def summon() -> dict:
         nonlocal cands
         t0 = time.monotonic()
-        cands = await _summon_layer(tools, q, summon_k)
+        cands = await _summon_layer(tools, q, summon_k, eng)
         return {"cands": [{k: c.get(k) for k in ("key", "score", "desc_match", "sections", "records")} for c in cands],
                 "k": summon_k, "first": first, "ms": _ms(t0)}
 
@@ -388,9 +424,9 @@ async def _one(app, appmod, tools: dict, it: dict, layers: list, summon_k: int, 
             elif lay == "screen":
                 await _layer("screen", out, screen())
             elif lay == "rec":
-                await _layer("rec", out, _rec(tools, q))
+                await _layer("rec", out, _rec(tools, q, onto))
             elif lay == "discover":
-                await _layer("discover", out, _discover_layer(tools, q))
+                await _layer("discover", out, _discover_layer(tools, q, eng))
             elif lay == "tools" and it.get("expert"):
                 await _layer("tools", out, _tools_layer(app, appmod, it["expert"], q))
             elif lay == "judge":
@@ -398,7 +434,7 @@ async def _one(app, appmod, tools: dict, it: dict, layers: list, summon_k: int, 
             elif lay == "counter":
                 await _layer("counter", out, _counter_layer(app, tools, q, (out.get("discover") or {}).get("seats") or []))
             elif lay == "axes":
-                await _layer("axes", out, _axes_layer(app, appmod, tools, q))
+                await _layer("axes", out, _axes_layer(app, appmod, tools, q, eng))
     except Exception as exc:  # noqa: BLE001 — 한 질의의 실패가 묶음을 죽이지 않는다
         out["error"] = f"{type(exc).__name__}: {exc}"[:300]
     from deliberation import is_operator  # noqa: PLC0415
@@ -493,14 +529,15 @@ def _knobs() -> dict:
 
 
 # ── 창구 ─────────────────────────────────────────────────────────────────────
-def _record(run: str, ver: dict, results: list) -> str | None:
-    """질의마다 고른 결과 · 신호를 박스 자리에 — 질의 글은 싣지 않는다(평가셋 파일에 있다). 실패는 응답의 record_error 로만 알린다."""
+def _record(run: str, ver: dict, results: list, onto: str = "") -> str | None:
+    """질의마다 고른 결과 · 신호를 박스 자리에 — 질의 글은 싣지 않는다(평가셋 파일에 있다). 실패는 응답의 record_error 로만 알린다.
+    온톨로지 갈래면 줄마다 그 값(onto)을 함께 적는다."""
     try:
         d = private_dir(box_dir() / "runs")
         t = int(time.time())
         append_jsonl(d / f"{run}.version.jsonl", {"t": t, **ver})
         for r in results:
-            append_jsonl(d / f"{run}.jsonl", {"t": t, "run": run, **r})
+            append_jsonl(d / f"{run}.jsonl", {"t": t, "run": run, **({"onto": onto} if onto else {}), **r})
         return None
     except OSError as exc:
         return f"{type(exc).__name__}: {exc}"[:200]
@@ -533,11 +570,17 @@ async def handle(app, appmod, headers: dict, body_bytes: bytes) -> tuple[int, di
         calls: list = []
         blocked: list = []
         try:
-            tools = read_only(await appmod._tools_by_name(app, [], appmod.CATALOG_RESULT_MAX), calls, blocked)
+            raw_tools = await appmod._tools_by_name(app, [], appmod.CATALOG_RESULT_MAX)
+            tools = read_only(raw_tools, calls, blocked)
         except Exception as exc:  # noqa: BLE001 — 게이트웨이 불통은 503 으로 말한다(500 이 아니라)
             return 503, {"error": f"게이트웨이 도구를 받지 못했다({type(exc).__name__})"}
         if "recommend_agents" not in tools:
             return 503, {"error": "게이트웨이에서 recommend_agents 를 받지 못했다(게이트웨이 · AIDataHub 를 본다)"}
+        if req["onto"]:
+            import persona_links  # noqa: PLC0415
+            if not persona_links._tool_knows(raw_tools["recommend_agents"], "onto"):
+                return 503, {"error": "게이트웨이의 recommend_agents 가 onto 인자를 모른다 — AIDataHub 와 게이트웨이를 새 판으로 받아 다시 "
+                                      "띄운다(HWAXPortal docs/expert-ontology server-setup 6절)"}
         # 이 요청의 문맥에서는 엔진이 스스로 받는 도구 사전(_tools_by_name — _persona_meta 등)도 같은 감싼 사전이다. 이 문맥에서 갈라진 일만
         # 물려받는다 — 함께 도는 챗 · 심의는 제 사전을 받는다(모듈 값을 바꾸지 않는다).
         tok = deliberation._TOOLS_OVERRIDE.set(tools)
@@ -548,14 +591,16 @@ async def handle(app, appmod, headers: dict, body_bytes: bytes) -> tuple[int, di
 
             async def gated(it):
                 async with sem:
-                    return await _one(app, appmod, tools, it, req["layers"], k, pool)
+                    return await _one(app, appmod, tools, it, req["layers"], k, pool, req["onto"])
             results = list(await asyncio.gather(*[gated(it) for it in req["items"]]))
         finally:
             deliberation._TOOLS_OVERRIDE.reset(tok)
         out = {"version": ver, "layers": req["layers"], "items": results, "calls": dict(Counter(calls)),
                "blocked": dict(Counter(blocked)), "read_only": not blocked, "elapsed_s": round(time.monotonic() - t0, 2)}
+        if req["onto"]:
+            out["onto"] = req["onto"]
         if req["run"]:
-            err = _record(req["run"], ver, results)
+            err = _record(req["run"], ver, results, req["onto"])
             if err:
                 out["record_error"] = err
         return 200, out
