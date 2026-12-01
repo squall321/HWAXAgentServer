@@ -2443,6 +2443,12 @@ LIST_SCAN_MAX = 300
 LIST_SCAN_DEEP_MAX = 5000
 
 
+def list_order(j: dict) -> tuple:
+    """목록 차례의 열쇠 — 시작 시각(줄 선 잡은 줄 선 시각), 같으면 job_id. 시각만 쓰면 같은 시각의 잡이 훑은 차례(원장 파일 mtime · 디렉터리
+    차례)로 놓여 부를 때마다 뒤바뀔 수 있다(12-01 — 같은 초에 만든 잡 둘이 색인 길 · 원장 길에서 뒤바뀌어 시험이 가끔 붉었다)."""
+    return (j.get("started_at") or j.get("queued_at") or 0, str(j.get("id") or ""))
+
+
 def list_jobs(limit: int = 20, *, viewer: str = "", viewer_aff: str = "", viewer_admin: bool = False,
               where=None, info: dict | None = None, deep: bool = False, mtime_floor: float | None = None) -> list[dict]:
     """메모리 원장 + 파일 원장을 합쳐 최신순으로. viewer(신원 있는 호출자)에게는 **볼 수 있는 잡만**(can_read — 제 잡 · 같은
@@ -2490,7 +2496,7 @@ def list_jobs(limit: int = 20, *, viewer: str = "", viewer_aff: str = "", viewer
         total = None        # 원장 폴더를 다 읽지 못했다(훑는 사이 지워진 파일 등) — 다 봤다고 말하지 않는다
     if info is not None:
         info.update(scanned=scanned, window=window, total=total)
-    rows = sorted(seen.values(), key=lambda j: j.get("started_at") or j.get("queued_at") or 0, reverse=True)
+    rows = sorted(seen.values(), key=list_order, reverse=True)
     if info is not None:
         info["more"] = len(rows) > limit        # 볼 수 있는 잡이 limit 보다 더 있다(목록이 잘렸다고 말하게 — HWAXPortal docs/mcp-modernize C8)
     return [{**summary(j), "mine": bool(me and _owner(j) == me), "owner": _owner(j)} for j in rows[:limit]]

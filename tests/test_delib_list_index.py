@@ -82,7 +82,7 @@ def _rows_from_ledger(viewer: str = "") -> list:
     """원장 파일 전부를 읽어 만든 목록 행 — 색인이 없던 때의 list_jobs 와 같은 행이다(비교 기준)."""
     jobs = [delib_jobs._load(f.stem) for f in delib_jobs.JOB_DIR.glob("*.json")]
     jobs = [j for j in jobs if j and delib_jobs.can_read(j, viewer)]   # 볼 수 있는 잡만(결정 6, 10-18 — 종전 _foreign)
-    jobs.sort(key=lambda j: j.get("started_at") or j.get("queued_at") or 0, reverse=True)
+    jobs.sort(key=lambda j: (j.get("started_at") or j.get("queued_at") or 0, j["id"]), reverse=True)   # 같은 시각이면 job_id(제품과 같은 규칙)
     me = viewer.strip().lower()
     return [{**delib_jobs.summary(j), "mine": bool(me and delib_jobs._owner(j) == me), "owner": delib_jobs._owner(j)}
             for j in jobs]
@@ -127,6 +127,24 @@ def test_마무리_중인_잡도_색인으로_만든_행이_원장으로_만든_
     got = delib_jobs.list_jobs(10, viewer=ME)
     assert got == _rows_from_ledger(ME), "색인으로 만든 행이 원장으로 만든 행과 다르다"
     assert {r["job_id"][-1]: r.get("finishing") for r in got} == {"0": True, "1": None, "2": True, "3": None}, got
+
+
+def test_같은_시각에_시작한_잡은_job_id_로_차례를_정한다_원장_파일의_고친_시각과_상관없이(monkeypatch, tmp_path):
+    """시작 시각이 같으면 목록 차례가 훑은 차례(원장 파일 mtime · 디렉터리 차례)를 따라 부를 때마다 뒤바뀔 수 있었다(12-01 — 같은 초에 만든 잡 둘이
+    색인 길과 원장 길에서 뒤바뀌어 위 시험이 전체 시험에서 가끔 붉었다). 고친 시각을 job_id 차례와 거꾸로 박아 둔다 — 늦게 고친 잡이 앞에 오면 안 된다."""
+    monkeypatch.setattr(delib_jobs, "JOB_DIR", tmp_path)
+    monkeypatch.setattr(delib_jobs, "_JOBS", {})
+    monkeypatch.setattr(delib_jobs, "_PENDING", {})
+    base = {"job": "default", "status": "done", "question": "q", "turns": [], "started_at": 1_000_000.0, "updated_at": 1_000_030.0,
+            "finished_at": 1_000_030.0, "user": ME, "opts": {}}
+    ids = [f"default-20261201-000000-tie{k:03d}" for k in range(4)]
+    for k, jid in enumerate(ids):
+        delib_jobs._persist({**base, "id": jid})
+        at = 2_000_000_000 + (len(ids) - k) * 10        # 이름이 앞선 잡일수록 나중에 고친 것으로
+        os.utime(delib_jobs._path(jid), (at, at))
+    want = sorted(ids, reverse=True)
+    assert [r["job_id"] for r in delib_jobs.list_jobs(10, viewer=ME)] == want
+    assert [r["job_id"] for r in _rows_from_ledger(ME)] == want
 
 
 def test_색인이_원장보다_오래됐으면_원장을_읽고_색인을_다시_쓴다(monkeypatch, tmp_path):
