@@ -791,8 +791,9 @@ def _transcriber(app_):
 
 
 def _stash_uploads(items) -> tuple[list, int]:
-    """챗에 올린 그림 → (아티팩트 주소들, 건너뛴 수). 해시 이름이라 같은 그림은 한 파일이다. 그림 꼴이 아니거나 깨졌거나 크면
-    (VISION_MAX_BYTES) · 장수 상한(VISION_MAX_IMAGES) 밖이면 건너뛰고 센다 — 호출부가 화면에 알린다(조용히 빼지 않는다)."""
+    """챗에 올린 그림 → (아티팩트 주소들, 건너뛴 수). 해시 이름이라 같은 그림은 한 파일이다. 그림 꼴이 아니거나 깨졌거나 장수 상한
+    (VISION_MAX_IMAGES) 밖이면 건너뛰고 센다 — 호출부가 화면에 알린다(조용히 빼지 않는다). 크기로는 거르지 않는다(포털 docs/local-workspace LW-19 —
+    저장은 다 하고, 모델에 싣는 것만 vision.MAX_BYTES 가 가르며 그때 싣지 않았다고 남긴다)."""
     import base64
     import hashlib
     items = [it for it in (items or []) if isinstance(it, dict)]
@@ -811,7 +812,7 @@ def _stash_uploads(items) -> tuple[list, int]:
         except Exception:  # noqa: BLE001 — 깨진 base64 는 건너뛴다(센다)
             raw = b""
         real = _vision.sniff(raw) if raw else None      # 확장자는 내용으로 — 선언된 mime 과 달라도 내용이 그림이면 받는다
-        if not real or len(raw) > _vision.MAX_BYTES:
+        if not real:                                    # 크기 상한은 두지 않는다(LW-19) — 모델에 싣는 것만 vision.MAX_BYTES 가 가른다
             skipped += 1
             continue
         name = hashlib.sha256(raw).hexdigest()[:20] + "." + _ARTIFACT_EXT[real]
@@ -2386,12 +2387,12 @@ def _stash_image_items(items, pair: bool = False) -> list:
             raw = base64.b64decode(data)
         except Exception:  # noqa: BLE001 — 손상 base64 는 건너뜀
             continue
-        # 내용으로 꼴을 보고 크기를 잰다 — 전에는 선언된 image/* 면 무엇이든 그 확장자로 저장했다(그림이 아닌 것 · 아주 큰 것도). 상한은 그림 하나
-        # VISION_MAX_BYTES(8 MiB — 게이트웨이 그림 보관과 같은 셈). 넘거나 꼴이 아니면 저장하지 않고 한 줄 남긴다(포털 docs/report-figures RF-36).
+        # 내용으로 꼴을 본다 — 전에는 선언된 image/* 면 무엇이든 그 확장자로 저장했다(그림이 아닌 것도). 꼴이 아니면 저장하지 않고 한 줄 남긴다(포털
+        # docs/report-figures RF-36). 크기 상한은 두지 않는다(사용자 결정 12-01 「파일 용량 제한 모두 없애라」 — 포털 docs/local-workspace LW-19) — 모델에
+        # 싣는 것만 vision.MAX_BYTES 가 가르고 그때 싣지 않았다고 남긴다.
         real = _artifact_kind(raw)
-        if not real or len(raw) > _vision.MAX_BYTES:
-            logging.getLogger("agent").warning("[agent] 도구 그림을 저장하지 않음 — %s(선언 %s)",
-                                               "꼴을 모름" if not real else f"{len(raw)} 바이트 > {_vision.MAX_BYTES}", mime)
+        if not real:
+            logging.getLogger("agent").warning("[agent] 도구 그림을 저장하지 않음 — 꼴을 모름(선언 %s)", mime)
             continue
         got.append((raw, real))
     # 단면 짝(RF-40) — StepForge format="png+svg_live" 는 그림마다 PNG 다음 그 짝 SVG 를 낸다. i 번째 SVG 를 i 번째 PNG 와 같은 줄기 이름에 둔다 —
