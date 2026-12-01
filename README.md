@@ -1190,8 +1190,8 @@ Nothing here changes a seat, a tool or the "nobody owns this" outcome.
   **Ontology arms** — `run … --onto rank,shadow` (absent = everything above, byte for byte). Each batch is sent as before
   (off — same body, same `<set>.results.jsonl`), then right after it once per arm, so the arms see the same pool at the
   same time (L8): `rank` with the off layers into `<run>/onto-rank/`, `shadow` with `rec` only into `<run>/onto-shadow/`.
-  Arms go to the first-recommendation sets only (A · C · H · N — not P, a referral hop the engine does not give the
-  signal, not T). `onto.json` (also `python -m tools.seat_eval onto <run> [--split]`) pairs each arm with off per qid —
+  Arms go to A · H · N only — not C (card-derived queries name the card's own linked objects, so its owner, the answer,
+  gets the bonus: a leak), not P (a referral hop the engine does not give the signal), not T. `onto.json` (also `python -m tools.seat_eval onto <run> [--split]`) pairs each arm with off per qid —
   the same metrics, McNemar, branch · band groups — for `rank` and for `re40` (the shadow top 40 re-sorted by score +
   bonus, the shadow log's formula; outside 40 is unknown — that part is `rank`), plus how far the signal reached:
   `with_entities` (queries where an object was found), `signal_rows`, `answer_signal`, `applied`, `verdict`. An arm

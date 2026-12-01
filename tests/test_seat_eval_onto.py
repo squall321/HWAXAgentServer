@@ -154,6 +154,10 @@ def test_꼴과_도구가_맞지_않으면_부르지_않고_거절한다(onto_en
 
 
 def test_shadow_는_박스의_실사용_그림자_기록에_적지_않는다(onto_env, monkeypatch):
+    import persona_links
+    for k in ("day", "written", "error"):                       # 모듈의 그림자 상태를 끝나면 되돌린다
+        monkeypatch.setitem(persona_links._SHADOW, k, persona_links._SHADOW.get(k))
+    persona_links._SHADOW["day"] = None
     monkeypatch.setenv("PERSONA_SHADOW_LOG", "1")
     c = onto_env["client"]
     shadow_dir = onto_env["dir"] / "shadow"
@@ -195,6 +199,8 @@ def _sets(tmp_path: Path) -> Path:
     (sets / "P.jsonl").write_text(json.dumps({"qid": "P-1", "q": "기구 낙하 해석", "answers_ok": ["mech-drop"], "answer": "mech-drop",
                                               "author": "pcb-warp", "domain": "mech", "branch": "hw"}, ensure_ascii=False) + "\n",
                                   encoding="utf-8")
+    (sets / "C.jsonl").write_text(json.dumps({"qid": "C-1", "q": "낙하 신뢰성 카드 요지", "answer": "rel-drop", "domain": "rel",
+                                              "branch": "hw"}, ensure_ascii=False) + "\n", encoding="utf-8")
     return sets
 
 
@@ -209,30 +215,30 @@ def test_러너_갈래는_끈_쪽을_바꾸지_않고_같은_지표를_나란히
     monkeypatch.setattr(se, "auth_header", lambda path=None: SECRET)
     sets = _sets(tmp_path)
     out0, out1 = tmp_path / "off", tmp_path / "on"
-    assert se.main(["run", "--sets", str(sets), "--only", "A,P", "--run", "r0", "--out", str(out0), "--batch", "1"]) == 0
+    assert se.main(["run", "--sets", str(sets), "--only", "A,P,C", "--run", "r0", "--out", str(out0), "--batch", "1"]) == 0
     b0 = list(bodies)
     bodies.clear()
     seat_probe._SEEN_Q.clear()
     seat_probe._VER_CACHE.update(at=0.0, ver=None, pool=None)
-    assert se.main(["run", "--sets", str(sets), "--only", "A,P", "--run", "r0", "--out", str(out1), "--batch", "1",
+    assert se.main(["run", "--sets", str(sets), "--only", "A,P,C", "--run", "r0", "--out", str(out1), "--batch", "1",
                     "--onto", "rank,shadow"]) == 0
     # 끈 쪽 요청은 바이트까지 같다 — 갈래 요청은 그 뒤에 따로 간다
     assert [b for b in bodies if "onto" not in b] == b0
     arm_bodies = [b for b in bodies if "onto" in b]
     assert [(b["onto"], b["layers"]) for b in arm_bodies] == [("rank", se.LAYERS_OF["A"]), ("shadow", ["rec"])] * 2, \
-        "A-test 두 질의 × 갈래 둘 — P(위임 홉)에는 가지 않는다"
+        "A-test 두 질의 × 갈래 둘 — P(위임 홉) · C(카드 유래 — 누설)에는 가지 않는다"
     assert all(b["run"].endswith(f"-onto-{b['onto']}") for b in arm_bodies)
     # 끈 쪽 결과 자리 · 보고는 종전 그대로
     assert "onto" not in json.loads((out0 / "run.json").read_text(encoding="utf-8"))
     assert json.loads((out1 / "run.json").read_text(encoding="utf-8"))["onto"] == ["rank", "shadow"]
     rep0 = json.loads((out0 / "report.json").read_text(encoding="utf-8"))
     rep1 = json.loads((out1 / "report.json").read_text(encoding="utf-8"))
-    assert set(rep0["sets"]) == set(rep1["sets"]) == {"A:test", "P"}
+    assert set(rep0["sets"]) == set(rep1["sets"]) == {"A:test", "P", "C"}
     for k in rep0["sets"]:
         assert rep0["sets"][k]["groups"] == rep1["sets"][k]["groups"], k
     assert not (out0 / "onto.json").exists() and not (out0 / "onto-rank").exists()
     assert (se.arm_dir(out1, "rank") / "A.results.jsonl").is_file() and (se.arm_dir(out1, "shadow") / "A.results.jsonl").is_file()
-    assert not (se.arm_dir(out1, "rank") / "P.results.jsonl").exists()
+    assert not (se.arm_dir(out1, "rank") / "P.results.jsonl").exists() and not (se.arm_dir(out1, "shadow") / "C.results.jsonl").exists()
     assert "낙하" not in (se.arm_dir(out1, "rank") / "A.results.jsonl").read_text(encoding="utf-8"), "갈래 결과에도 질의 글은 없다"
     # 나란히 — 지금 평가기와 같은 지표, 갈래마다 끈 쪽과 짝 비교
     rep = json.loads((out1 / "onto.json").read_text(encoding="utf-8"))

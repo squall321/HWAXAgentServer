@@ -32,7 +32,8 @@ dropped 로 센다. 띵킹 지연은 그 질의의 첫 추천 호출(summon.firs
   rank      AIDataHub 가 덧점을 얹은 순위(SEAT_ONTO=rank 의 자리 그대로 — 겹도 끈 쪽과 같다). 결과는 <결과 자리>/onto-rank/
   shadow    rec 겹만 — 순위는 끈 쪽과 같고 줄마다 덧점이 실린다. 결과는 <결과 자리>/onto-shadow/. 보고는 이것으로 위 40명만 덧점으로 다시
             줄 세운 순위(re40 — 박스 그림자 기록의 '들고 나는 전문가' 와 같은 셈)를 함께 낸다. 40 밖은 모른다 — 40 밖에서 올라오는 몫은 rank 다
-갈래는 첫 추천을 재는 묶음(A · C · H · N)에만 간다 — P(위임 홉)는 실제 띵킹도 신호를 넘기지 않고, T 는 추천을 부르지 않는다. 보고는
+갈래는 A · H · N 에만 간다 — C 는 카드에서 지은 질의라 그 카드에 이어진 객체가 질의에 그대로 나와 정답(카드 주인)에게 덧점이 샌다(누설),
+P(위임 홉)는 실제 띵킹도 신호를 넘기지 않고, T 는 추천을 부르지 않는다. 보고는
 <결과 자리>/onto.json — 갈래마다 끈 쪽과 짝 비교(같은 지표 · McNemar · 갈래 · 어휘 칸)와 신호가 닿은 몫(객체가 풀린 질의 · 신호 받은 줄 ·
 정답이 신호를 받았나 · 판정 후보). 켠 갈래의 띵킹 지연은 같은 질의를 끈 쪽이 먼저 보낸 뒤라 '다시 부른' 칸에 선다 — 지연은 갈래로 견주지 않는다.
 """
@@ -62,7 +63,7 @@ LAYERS_OF = {"A": ["rec", "discover", "summon", "screen"], "C": ["rec"], "P": ["
              "N": ["rec", "discover", "summon", "screen"], "T": ["tools"]}
 LLM = ("judge", "counter", "axes")
 ONTO_ARMS = ("rank", "shadow")          # 온톨로지 갈래 — 끈 쪽(off)은 늘 종전 그대로 돈다
-ONTO_SETS = ("A", "C", "H", "N")        # 첫 추천을 재는 묶음만(P 위임 홉 · T 도구 겹은 신호가 닿지 않는 자리)
+ONTO_SETS = ("A", "H", "N")             # C 는 누설(카드 유래 질의 → 그 카드의 연결이 정답에게 덧점) · P 위임 홉 · T 도구 겹은 보내지 않는다
 
 
 def arm_dir(d: Path, arm: str) -> Path:
@@ -964,7 +965,7 @@ def main(argv=None) -> int:
             print(f"[{name}] 건너뜀 — 묶음이 비었다")
             continue
         if arms and not any(arm_layers(name, layers or LAYERS_OF[name], x) for x in arms):
-            print(f"[{name}] 온톨로지 갈래는 건너뜀 — 첫 추천을 재는 묶음({', '.join(ONTO_SETS)})의 겹에만 간다")
+            print(f"[{name}] 온톨로지 갈래는 건너뜀 — {' · '.join(ONTO_SETS)} 에만 간다(C 누설 · P 위임 홉 · T 도구 겹)")
         run(a.url, auth, name, rows, layers=layers, run_id=run_id, batch=a.batch, out=out, concurrency=a.concurrency, onto=arms)
     rep = report(out)
     _print_report(rep)
