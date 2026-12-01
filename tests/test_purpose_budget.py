@@ -154,7 +154,9 @@ def test_그림자는_묶음을_바꾸지_않고_셈이_맞다(monkeypatch, cap,
     app._TOOL_CUT.clear()
     got = app._select_tools(pool, q)
     assert _names(got) == plain, "그림자도 묶음은 종전 그대로"
-    assert app._TOOL_CUT == cut_before, "그림자 셈이 절단 기록을 바꾸지 않는다(종전 길의 절단만 남는다)"
+    # 시각 칸(at — 초 단위)은 뺀다 — 두 번의 고르기가 초 경계를 넘으면 1초 달라 흔들렸다(12-01 전체 회귀, 다른 리포 시험과 함께 돌아 느릴 때)
+    _no_at = lambda d: {k: v for k, v in d.items() if k != "at"}  # noqa: E731
+    assert _no_at(app._TOOL_CUT) == _no_at(cut_before), "그림자 셈이 절단 기록을 바꾸지 않는다(종전 길의 절단만 남는다)"
     rec = app._PURPOSE_CHAT["last"]
     assert rec["purposes"][0]["key"] == "drop-prep" and rec["src"] == "message"
     assert rec["now"] == len(got) and rec["tokens_now"] == sum(app._tool_schema_cost(t) for t in got)
