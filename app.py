@@ -7763,7 +7763,7 @@ async def _agent_stream(app: FastAPI, req: ChatRequest) -> AsyncIterator[bytes]:
     ctok = _turn_claude.set(claude) if claude is not None else None     # 이 턴의 챗 모델(Claude) — 턴의 태스크에만
     ptok = _turn_claude_pick.set(_claude_choice(app, req)) if claude is not None else None   # 고른 (모델, effort, 알림) — 캐시 열쇠 · meta
     # 사람이 연 PC 폴더(HWAXPortal docs/local-workspace) — 이 턴의 태스크에만. 이 길(일반 챗)만 세운다 — 띵킹 · 심의 · 루틴에는 local_* 가 없다.
-    _lf = _local_folder.turn_for(req.local_folder, req.user_email, finish=_local_result)
+    _lf = _local_folder.turn_for(getattr(req, "local_folder", None), getattr(req, "user_email", ""), finish=_local_result)
     ltok = _local_folder.TURN.set(_lf) if _lf is not None else None
     try:
         async for chunk in turn:
