@@ -1,4 +1,4 @@
-# 공용 GLM 의 역할별 한도 · 우선순위 관문 — 같은 GLM(VLLM_*)을 챗 넘김 · 띵킹 · 심의 · 루틴 · 서버에 맡긴 일 · 카드 대조가 함께 쓸 때 역할마다 동시 수를 묶고 자리가 나면 앞 차례 역할부터 들인다(LLM_GATE — 기본 꺼짐)
+# 공용 GLM 의 역할별 한도 · 우선순위 관문 — 같은 GLM(VLLM_*)을 챗 넘김 · 띵킹 · 심의 · PC 에이전트 · 루틴 · 서버에 맡긴 일 · 카드 대조가 함께 쓸 때 역할마다 동시 수를 묶고 자리가 나면 앞 차례 역할부터 들인다(LLM_GATE — 기본 꺼짐)
 """HWAXPortal docs/token-saving PLAN §3 「역할별 한도(심의 아래)」 · context-notes TS-18.
 
 **왜.** 지금 GLM 앞의 관문은 심의 입장(잡 수 · 좌석 합 — delib_jobs) · 카드 대조 관문(review_gate — 줄 없이 바쁨) · 호출마다 따로 둔 세마포어뿐이다.
@@ -16,16 +16,18 @@
 **손잡이.** LLM_GATE_TOTAL — 이 프로세스가 GLM 에 동시에 보내는 호출 수 상한(비면 · 0 이면 없음). LLM_GATE_LIMITS — 역할별 상한 `offload=2,card_review=6`
 (모르는 역할 · 숫자 아님 · 0 이하는 경고하고 버린다). LLM_GATE_WAIT_S — 기다림 상한 초(기본 120). 잘못 적은 값은 기동을 죽이지 않고 기본값으로 읽는다.
 
-**차례**(앞이 먼저) — chat · think · delib · other · routine · offload · card_review. 사람이 화면 앞에서 기다리는 일(챗 넘김 · 띵킹)이 앞, 심의 잡,
-그 밖의 창구(카탈로그 등), 루틴, 서버에 맡긴 일(설계안 v1.0 의 'GLM 역할 확대' 는 심의 아래 — PLAN §3), 며칠짜리 원장 호출(카드 대조 — 앱이 바쁨을
-받으면 다시 낸다)이 끝. 리스크 앱이 띄운 패널도 delib 이다(종류가 그렇게 달린다 — 가르려면 종류를 새로 달아야 한다).
+**차례**(앞이 먼저) — chat · think · delib · other · pc · routine · offload · card_review. 사람이 화면 앞에서 기다리는 일(챗 넘김 · 띵킹)이 앞, 심의 잡,
+그 밖의 창구(카탈로그 등), PC 의 Claude Code 가 사내 GLM 으로 부르는 호출(pc — 사람이 기다리지만 요청마다 긴 시스템 프롬프트 · 도구 정의를 싣는 무거운
+호출이라 웹 챗 · 심의 아래, HWAXPortal docs/local-workspace §3.3 — anthropic_compat 이 상류 요청 하나마다 이 관문에 선다), 루틴, 서버에 맡긴 일(설계안
+v1.0 의 'GLM 역할 확대' 는 심의 아래 — PLAN §3), 며칠짜리 원장 호출(카드 대조 — 앱이 바쁨을 받으면 다시 낸다)이 끝. 리스크 앱이 띄운 패널도 delib 이다(종류가 그렇게 달린다 — 가르려면 종류를 새로 달아야 한다).
 
 **시간 층.** 기다림은 실제 요청(_agenerate · _astream) 앞에서 일어나 httpx 의 호출 한도(LLM_TIMEOUT_S · DELIB_TIMEOUT_S)에 들지 않는다 — 논리 호출
 한 번의 최악이 LLM_GATE_WAIT_S 만큼 는다. 바깥에서 호출을 asyncio.wait_for 로 감싼 길(서버에 맡긴 일의 동기 호출 540초 등)은 기다림까지 그 상한에
 든다 — 관문에서 오래 서면 그 바깥 상한이 먼저 끊는다(그래서 기본 120초). 호출 추적(CALL_TRACE_URL)의 걸린 시간도 기다림을 담는다(시작 콜백이 먼저 돈다).
 
-**대상.** VLLM_* 로 지은 LLM 만(app._mk_llm 이 주소를 따로 받지 않은 것 — 기본 · 심의 · 심의 시간 덮개 · 챗 넘김). 챗 전용 서버(CHAT_LLM_*) · 웹 챗
-Claude · 외부 응답자는 다른 자원이라 세지 않는다.
+**대상.** VLLM_* 로 지은 LLM 만(app._mk_llm 이 주소를 따로 받지 않은 것 — 기본 · 심의 · 심의 시간 덮개 · 챗 넘김)과 PC 에이전트 길이 GLM 으로 보내는
+요청(anthropic_compat — LangChain 을 거치지 않아 GATE.acquire · release 를 직접 부른다). 챗 전용 서버(CHAT_LLM_*) · 웹 챗 Claude · 외부 응답자는 다른
+자원이라 세지 않는다.
 
 **모양.** 켜져 있으면 _mk_llm 이 LLM 클래스 대신 관문을 두른 하위 클래스(gated — Gated<원래 이름>, isinstance 는 그대로)로 짓는다. 그 클래스의
 _agenerate · _astream 이 자리를 얻고(기다릴 수 있다) try/finally 로 돌려준다 — 취소 · 실패 · 버려진 스트림에도 샌 자리가 남지 않는다. 역할은 그
@@ -45,7 +47,7 @@ from dataclasses import dataclass, field
 import usage_tokens
 
 MODES = ("off", "shadow", "on")
-PRIORITY = ("chat", "think", "delib", "other", "routine", "offload", "card_review")
+PRIORITY = ("chat", "think", "delib", "other", "pc", "routine", "offload", "card_review")
 WAIT_DEFAULT = 120.0
 HOLD_MAX_S = 4 * 3600.0     # 끝 콜백을 못 받은 자리를 거두는 나이 — LLM 논리 호출 한 번의 최악(기본 2×1800+8초)보다 넉넉히
 SAY_EVERY_S = 60.0          # 넘침 알림의 간격

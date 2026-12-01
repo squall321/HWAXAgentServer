@@ -397,4 +397,4 @@ def test_health_에_관문이_실린다(monkeypatch):
     llm_gate.configure({"LLM_GATE": "shadow", "LLM_GATE_LIMITS": "offload=2"})
     h = TestClient(a.app).get("/health").json()["llm_gate"]
     assert h["mode"] == "shadow" and h["limits"] == {"offload": 2} and h["total"] is None and h["wait_s"] == 120.0
-    assert h["priority"] == ["chat", "think", "delib", "other", "routine", "offload", "card_review"]
+    assert h["priority"] == ["chat", "think", "delib", "other", "pc", "routine", "offload", "card_review"]
