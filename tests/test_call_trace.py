@@ -32,6 +32,7 @@ from langchain_core.tools import StructuredTool  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
 
 import call_trace as ct  # noqa: E402
+import llm_stats  # noqa: E402
 
 CANARY = "CANARY-5b1e7c0d"          # 본문 자리에만 심는 표식 — 내보낸 바이트에 있으면 실패다
 UPSTREAM = "203.0.113.7:8000"       # 라우터가 알려 주는 실제 서버(문서용 대역의 지어낸 주소 — 기록되는 값의 꼴만 본다)
@@ -187,9 +188,10 @@ def test_기동_절차가_꺼진_서버에서는_LLM_에_아무것도_붙이지_
     ct._reset_for_tests()
     st = _boot(monkeypatch)
     for llm in (st.llm, st.delib_llm, st.mk_delib_llm(7200.0)):
-        # 사람별 토큰 기록기(usage_tokens — HWAXPortal docs/ops-dashboard OD-53)는 늘 붙는다 — 호출 추적의 것만 없어야 한다
-        assert [type(c).__name__ for c in llm.callbacks or []] == ["UsageTokensRecorder"]
-        assert llm.root_async_client._client.event_hooks == {"request": [], "response": []}
+        # 사람별 토큰 기록기(usage_tokens — HWAXPortal docs/ops-dashboard OD-53)와 서버별 현황 기록기(llm_stats — M5)는 늘 붙는다 — 호출 추적의 것만
+        # 없어야 한다. HTTP 고리도 서버별 현황의 응답 고리 하나뿐이다(호출 추적의 요청 · 응답 고리는 없다)
+        assert [type(c).__name__ for c in llm.callbacks or []] == ["LlmStatsRecorder", "UsageTokensRecorder"]
+        assert llm.root_async_client._client.event_hooks == {"request": [], "response": [llm_stats.aon_response]}
     assert "호출 추적" not in capsys.readouterr().out and ct._EXP is None
 
 
@@ -216,7 +218,7 @@ def test_켜도_LLM_요청은_한_바이트도_바뀌지_않는다(monkeypatch, 
     trace_on(f"http://127.0.0.1:{_free_port()}")       # 닫힌 포트 — 보내기는 실패해도 된다
     st = _boot(monkeypatch)
     assert "호출 추적(CALL_TRACE_URL) 켜짐" in capsys.readouterr().out
-    assert [type(c).__name__ for c in st.delib_llm.callbacks] == ["CallTraceRecorder", "UsageTokensRecorder"]
+    assert [type(c).__name__ for c in st.delib_llm.callbacks] == ["CallTraceRecorder", "LlmStatsRecorder", "UsageTokensRecorder"]
     on = sent(st.delib_llm)
     assert on == off and json.loads(off[0][2]).get("stream") in (None, False), (off, on)
 

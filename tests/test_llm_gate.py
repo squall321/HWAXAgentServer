@@ -349,12 +349,15 @@ def test_기동은_VLLM_길에만_관문을_두르고_챗_전용_서버에는_�
     from test_llm_limits import _boot  # noqa: PLC0415 — 기동 절차를 실제로 연다
 
     st = _boot(monkeypatch)
+    off_cbs = []
     for llm in (st.llm, st.delib_llm, st.mk_delib_llm(7200.0)):
         assert not type(llm).__name__.startswith("Gated"), "기본(off)은 원래 클래스로 짓는다"
+        off_cbs.append([type(c).__name__ for c in llm.callbacks or []])
     st = _boot(monkeypatch, LLM_GATE="shadow", CHAT_LLM_BASE_URL="http://chat.test/v1", CHAT_LLM_MODEL="qwen-x")
-    for llm in (st.llm, st.delib_llm, st.mk_delib_llm(7200.0)):
+    for llm, before in zip((st.llm, st.delib_llm, st.mk_delib_llm(7200.0)), off_cbs):
         assert type(llm).__name__ == "GatedChatOpenAI"
-        assert [type(c).__name__ for c in llm.callbacks or []] == ["UsageTokensRecorder"], "콜백 목록은 그대로다"
+        # 관문은 콜백을 더하지 않는다 — 늘 붙는 기록기(사람별 토큰 · 서버별 셈 llm_stats)만 off 와 같게 있다
+        assert [type(c).__name__ for c in llm.callbacks or []] == before, "콜백 목록은 그대로다"
     primary, (fallback,) = st.chat_llm.runnable, st.chat_llm.fallbacks
     assert type(primary).__name__ == "_ChatServerLLM", "챗 전용 서버는 다른 자원이다"
     assert type(fallback).__name__ == "Gated_VisionGuardLLM", "챗이 GLM 으로 넘길 때는 센다"

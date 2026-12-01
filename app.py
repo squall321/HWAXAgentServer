@@ -106,6 +106,7 @@ from thinking import is_thinking, run_thinking, strip_thinking_trigger
 import call_trace as _call_trace
 import usage_tokens as _usage_tokens   # 사람별 LLM 토큰 · 누구의 일 자리(HWAXPortal docs/ops-dashboard OD-52 · OD-53)
 import llm_gate as _llm_gate   # 공용 GLM 의 역할별 한도 · 우선순위 관문(LLM_GATE — 기본 꺼짐, HWAXPortal docs/token-saving TS-18)
+import llm_stats as _llm_stats         # LLM 서버별 지연 · 오류 · 도는 수 고리(HWAXPortal docs/ops-dashboard M5)
 import external_llm as _external_llm
 import vision as _vision
 import sc_gate as _sc_gate   # 자기검증 관문 — 바꿀 곳을 이번 턴 도구 결과 원문과 다시 대조한다(HWAXPortal docs/request-1030 HA-27)
@@ -1076,7 +1077,8 @@ def _build_claude_chat(base_chat, mk, *, temperature: float, max_tokens: int, ti
                             callbacks=[_ClaudeWatch(info, _cc.FALLBACK_ERRORS)], http_client=http_client)
         # 사람별 LLM 토큰 기록기(usage_tokens — OD-52 ~ 57)도 단다. 두 갈래가 나란히 지어져 기록기는 OpenAI 꼴 LLM 을 짓는 _mk_llm 에만 붙었고,
         # Claude 턴의 토큰은 세지 않았다(dev 11-22 — Claude 로 두 턴을 돌렸는데 recorded 0). 응답의 usage_metadata 를 call_trace._usage 가 읽는다.
-        primary = _usage_tokens.instrument(_call_trace.instrument_llm(primary, _call_trace.server_label(primary.anthropic_api_url)), m)
+        _srv = _call_trace.server_label(primary.anthropic_api_url)
+        primary = _usage_tokens.instrument(_llm_stats.instrument(_call_trace.instrument_llm(primary, _srv), _srv), m)
         return primary.with_fallbacks([fb], exceptions_to_handle=_cc.FALLBACK_ERRORS)
 
     chat = make(model, cfg["effort"])
@@ -1232,7 +1234,9 @@ async def lifespan(app: FastAPI):
         # 공용 GLM 관문(LLM_GATE — 꺼져 있으면 cls 그대로) — VLLM_* 길만 단다(챗 전용 서버는 주소를 따로 받는다 — 다른 자원이다)
         if not base_url:
             cls = _llm_gate.gated(cls)
-        return _usage_tokens.instrument(_call_trace.instrument_llm(cls(**kw), _call_trace.server_label(url)))
+        # 서버별 지연 · 오류 · 도는 수(llm_stats — ops-dashboard M5)도 늘 붙는다 — 콜백 · 응답 고리만이라 요청은 그대로다.
+        return _usage_tokens.instrument(_llm_stats.instrument(_call_trace.instrument_llm(cls(**kw), _call_trace.server_label(url)),
+                                                              _call_trace.server_label(url)))
 
     _llm_gate.configure()   # 공용 GLM 관문의 손잡이를 기동 때 한 번 읽는다(LLM_GATE · _TOTAL · _LIMITS · _WAIT_S — llm_gate.py)
     base_t = _env_float("LLM_TEMPERATURE", 0.0)
@@ -11270,6 +11274,9 @@ def health() -> dict:
         "seat_questions": _seat_questions_health(),
         # 사람별 LLM 토큰 — 이번 기동에 센 호출 · 더한 줄 · 실패와 흘려 받는 호출의 사용량 요청(LLM_STREAM_USAGE — HWAXPortal docs/ops-dashboard OD-53)
         "usage_tokens": {**_usage_tokens.health(), "stream_usage": LLM_STREAM_USAGE},
+        # LLM 서버마다(설정 주소 · 라우터 뒤 실제 서버) 이 서버가 부른 호출 — 지금 도는 수 · 최근 창의 첫 조각 · 끝까지 p50/p95 · 오류 종류 ·
+        # 마지막 오류(문구 없이). 수집기(HWAXPortal infra/llm-status)가 읽어 'LLM · GPU 현황' 에 싣는다(HWAXPortal docs/ops-dashboard M5).
+        "llm_servers": _llm_stats.health(),
         # 마지막 챗 도구 절단 — 스키마 예산(창의 45%)을 넘어 뺀 수 · 앱별 수 · 상한. 없으면 null(아직 안 잘렸다 — 기동 뒤 첫 챗 턴 전이거나
         # 다 들었다). update-all 헬스게이트가 '챗 도구 절단 N개' 로 읽는다(HWAXPortal docs/chat-depth-context F1 · F3).
         "tool_cut": dict(_TOOL_CUT) or None,
