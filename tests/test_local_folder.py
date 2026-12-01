@@ -461,6 +461,34 @@ def test_창을_넘는_결과는_루프_맞추기가_줄이고_알린다(monkeyp
     assert len(tm) < len(big) and "창이 차서 이 도구 결과 4,500,000자 중" in tm
 
 
+def test_좁은_창에서도_폴더_결과는_줄인다(monkeypatch):
+    """cae00 의 창(GLM 20만 · 챗 Qwen 26만)은 _wide 가 거짓이라 루프 맞추기가 종전엔 아무것도 안 했다 — 게이트웨이 결과는 _cap 이 묶지만 폴더 결과는
+    상한이 없어(LW-13) 큰 파일 하나가 창을 넘겨 모델 호출이 400 으로 죽었다. 좁은 창에서도 local_* 결과만은 줄인다."""
+    monkeypatch.setattr(a, "_model_context_tokens", lambda: 200_000)
+    assert not d._wide(), "이 시험의 전제 — 20만 창은 좁은 창이다"
+    big = "b" * 1_200_000          # 약 33만 토큰 — 20만 창을 넘는다
+    llm = _Script(steps=[[("local_read", {"path": "big.log"})], "앞부분만 봤습니다."])
+    _wire(monkeypatch, llm)
+
+    async def answer(client, data):
+        r = await _post(client, data, text=big)
+        assert r.status_code == 200
+
+    evs = asyncio.run(_drive(_req(message="big.log 읽어줘"), answer))
+    assert [dd for ev, dd in evs if ev == "warning" and dd.get("code") == "loop_results_cut"], [ev for ev, _ in evs]
+    tm = _tool_msgs(llm)[-1].content
+    assert len(tm) < len(big) and "창이 차서 이 도구 결과 1,200,000자 중" in tm
+
+
+def test_좁은_창의_게이트웨이_결과는_종전대로_둔다(monkeypatch):
+    """좁은 창의 종전 동작(_cap 만)은 그대로 — 폴더 결과가 없으면 루프 맞추기가 메시지를 건드리지 않는다."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+    monkeypatch.setattr(a, "_model_context_tokens", lambda: 200_000)
+    msgs = [HumanMessage(content="질문"), ToolMessage(content="c" * 1_200_000, tool_call_id="t1", name="some_gateway_tool")]
+    out, info = a._fit_loop_messages(msgs)
+    assert out is msgs and info is None
+
+
 def test_이름과_표지가_맞물린다():
     assert lf.FAIL_MARK == a._TOOL_FAIL_MARK, "실패 머리 — _result_ok 가 머리로 가른다"
     assert {t.name for t in (*lf._READ_TOOLS, *lf._WRITE_TOOLS)} == set(lf.NAMES) == READ_FOUR | WRITE_TWO

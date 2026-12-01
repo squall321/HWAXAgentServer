@@ -5748,8 +5748,12 @@ def _msg_tokens(m) -> int:
 
 def _fit_loop_messages(msgs: list) -> tuple[list, dict | None]:
     """루프가 모델에 보낼 메시지 — 창 − 예비분을 넘으면 오래된 도구 결과부터 넘는 만큼 줄인 사본과 {n(줄인 건수), chars(그
-    결과들의 원문 합), before·after(추정 토큰), limit}, 넘지 않으면 (받은 그대로, None)."""
-    if not _wide():
+    결과들의 원문 합), before·after(추정 토큰), limit}, 넘지 않으면 (받은 그대로, None).
+    좁은 창(_wide 거짓 — cae00 GLM 20만 · 챗 Qwen 26만도 여기다)은 게이트웨이 도구 결과를 _cap(TOOL_RESULT_MAX)이 이미 묶어 종전대로 두고,
+    그 상한을 거치지 않는 PC 폴더 결과(local_* — 크기 상한 없음, HWAXPortal docs/local-workspace LW-13)만 창에 맞춘다. 안 그러면 큰 파일 하나를
+    읽은 턴이 창을 넘어 모델 호출이 400 으로 죽는다."""
+    wide = _wide()
+    if not wide and not any(isinstance(m, ToolMessage) and getattr(m, "name", "") in _local_folder.NAMES for m in msgs):
         return msgs, None
     limit = _model_context_tokens() - DOC_RESERVE_TOKENS
     toks = [_msg_tokens(m) for m in msgs]
@@ -5762,6 +5766,8 @@ def _fit_loop_messages(msgs: list) -> tuple[list, dict | None]:
         if excess <= 0:
             break
         if not isinstance(m, ToolMessage) or not isinstance(m.content, str) or len(m.content) <= _LOOP_FIT_FLOOR:
+            continue
+        if not wide and getattr(m, "name", "") not in _local_folder.NAMES:
             continue
         text, target = m.content, max(1, toks[i] - excess)
 
