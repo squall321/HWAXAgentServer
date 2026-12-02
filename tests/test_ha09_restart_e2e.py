@@ -104,8 +104,10 @@ class _Stack:
         self.tmp, self.procs, self.agents = tmp, [], []
         # ra — 가짜 게이트웨이에 보고서 · 위키 도구를 싣고 받은 호출을 calls 에 적는다. hold 파일({도구: 초})의 도구는 적은 뒤 붙잡힌다(HA-09 S3)
         self.calls, self.hold = tmp / "gw-calls.jsonl", tmp / "gw-hold.json"
+        # 일반 시각 지정석(DELIB_GENERALIST_SEAT — 기본 켬)은 끈다 — 이 시험들은 턴 수를 '라운드 × 지정 좌석' 으로 센다(conftest 와 같은 까닭 ·
+        # 띄우는 서버는 시험 세션의 환경을 물려받지 않는다).
         self.base_env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-                         "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+                         "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", "DELIB_GENERALIST_SEAT": "0"}
         self.pid9009 = _listener_pid(9009)
         lp, gp = _free_port(), _free_port()
         self.llm = f"http://127.0.0.1:{lp}"

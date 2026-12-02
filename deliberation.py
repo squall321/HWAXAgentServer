@@ -461,6 +461,9 @@ _UNDECIDED = _env_int("DELIB_UNDECIDED", 0)
 # T4 생각 강도 — 요청(delib_opts.reasoning_effort · MCP advanced)이 주면 그 심의만 그 강도로 돈다. 서버 값(DELIB_REASONING_EFFORT)은 그대로다.
 # 종전엔 서버 환경 하나뿐이라 A/B 를 하려면 서버를 둘 띄워야 했다. 받는 낱말은 서버가 chat_template_kwargs 로 넘기는 것과 같다.
 _EFFORTS = ("low", "medium", "high", "xhigh")
+# 일반 시각 지정석(HWAXPortal docs/delib-breadth W2b) — 지식카드 없이 일반 공학 지식으로만 말하는 지정석 하나를 앉힌다(_GENERALIST_SEAT). 기본 켬.
+# 요청(delib_opts.generalist · MCP advanced)이 끄면 그 심의만 끈다. 리스크 심사 계열에는 켜도 앉지 않는다(D-18 — _breadth_off).
+_GENERALIST = _env_int("DELIB_GENERALIST_SEAT", 1)
 
 # 좌석 구성 손잡이 — 위 '깊이 회복 손잡이'와 달리 프롬프트 제약을 늘리지 않고 참가자 집합만
 # 바꾸므로, GLM 의 지시 추종 예산과 무관하다(단일 변수 A/B 원칙의 적용 대상이 아님).
@@ -469,7 +472,7 @@ _EFFORTS = ("low", "medium", "high", "xhigh")
 # 두 경로가 갈리면 웹 결정문과 MCP 결정문의 형식이 어긋난다.
 # 좌석 origin 정본 — 라벨 맵과 _resolve_opts 화이트리스트가 같은 집합을 봐야 origin 이 조용히 뭉개지지 않는다.
 _ORIGIN_LABEL = {"primary": "주 도메인", "counter": "반대 도메인", "adversary": "지정 반대석",
-                 "carry": "유임", "new": "이어하기 신규"}
+                 "carry": "유임", "new": "이어하기 신규", "generalist": "일반 시각 지정석"}
 _ORIGIN_KINDS = tuple(_ORIGIN_LABEL)
 
 _CHAIR_ITEMS = {
@@ -907,6 +910,79 @@ _CHAIR_ADVERSARY = {
                 "것이면 그 통계를 인용하고, 변경으로 좋아진 점을 같은 형식으로 대변하라. 과잉 경보가 이 심사의 거수기다.",
     },
 }
+
+# 일반 시각 지정석(HWAXPortal docs/delib-breadth W2b · DB-3) — 좌석이 지식카드에서 나오므로 카드가 없는 분야는 좌석이 없다(PLAN §0 ③). 지정 반대석과 같은
+# 자리 · 같은 꼴로 앉히되 지식카드는 받지 않는다(합성 키 delib-* 라 지식카드 조회 _kn_seats 가 묻지 않는다). 지정 반대석과 달리 좌석 상한(MAX_REQ_SEATS)
+# **안**에 앉는다 — 상한이 찼으면 앉히지 않고 카드로 알린다. 리스크 심사 계열에는 앉지 않는다(_breadth_off — D-18). 이 좌석이 낸 말은 결정문 수치 대조의
+# 출처로 세지 않는다(_num_src_rows — 출처 없는 수치 금지는 그대로다).
+_GENERALIST_SEAT = {
+    "key": "delib-generalist", "label": "일반 시각 지정석",
+    "role": "이 심의의 일반 시각 지정석. 당신에게는 지식카드가 없다 — 특정 도메인이 아니라 분야를 가로지르는 일반 공학 지식으로 말한다. 맡은 일은 넷이다 — "
+            "분야를 가로지르는 메커니즘(한 분야의 변경이 다른 분야의 물리 · 공정 · 사용 조건으로 번지는 경로), 이 패널에 앉지 않은 분야가 짚을 문제, 다른 "
+            "업계에서 같은 문제를 겪은 선례, 상식 점검(규모 · 단위 · 순서 · 비용이 말이 되는가). 모든 주장 앞에 [일반지식] 을 붙여라. 출처 없는 수치는 쓰지 "
+            "않는다 — 크기는 말로 적고, 수치가 필요하면 근거 · 조회 결과 · 다른 좌석이 낸 값을 그대로 인용하라. 일반지식은 저울질할 관점이지 잰 근거가 "
+            "아니다 — 다른 좌석의 근거를 뒤집으려면 그 근거를 인용해 따지고, 도메인 좌석의 결론을 대신 내리지 말고 패널이 보지 못한 질문을 던져라.",
+}
+
+# 첫 라운드 일반지식 칸(HWAXPortal docs/delib-breadth W2a · DB-3) — 좌석이 지식카드 · 근거에는 없지만 그 분야의 일반 지식으로 볼 때 확인할 것을 general 칸에
+# 따로 낸다. 항목마다 표시(_GENERAL_TAG)를 달고 다음 라운드 · 의장 · 회의록에 간다(_with_general_tag · _say_of). 결정문에서 [무근거] 로 깎이지 않는다 — 그
+# 좌석의 라운드 발언이 출처다(_GENERAL_CITE). 수치는 쓰지 않는다 — 출처 없는 수치 금지는 그대로이고, 이 칸은 결정문 수치 대조의 출처로 세지 않는다
+# (_num_src_rows). 요구 키가 아니다 — 약한 모델이 이 칸 때문에 라운드를 잃지 않게 꼴만 본다(_general_items). 리스크 심사 계열에는 묻지 않는다(D-18).
+_GENERAL_TAG = "[일반지식]"
+_GENERAL_ASK = ("지식카드 · 위 근거에는 없지만 이 분야의 일반 지식으로 볼 때 여기서 확인해야 할 것(general — 1~2개 배열, 항목마다 무엇을 왜 확인할지 "
+                f"한두 문장. {_GENERAL_TAG} 으로 따로 표시되는 칸이다 — 출처 없는 수치는 쓰지 말고 크기는 말로 적어라. 없으면 빈 배열), ")
+# 의장에게 주는 일반지식의 무게 — 좌석이 일반지식을 냈거나 일반 시각 지정석이 앉은 심의에만 붙는다(_general_seen).
+_GENERAL_CHAIR = (f"{_GENERAL_TAG} 이 붙은 발언은 좌석이 지식카드 · 근거 밖에서 그 분야의 일반 지식으로 낸 관점이다 — 저울질할 관점이지 잰 근거가 "
+                  "아니다. 결정 항목을 그것만으로 세우지 말고, 받아들였으면 무엇으로 확인할지 함께 적어라. 그 안의 수치는 근거로 쓰지 마라. ")
+# 출처 태깅(chair_cite)을 켠 심의의 [무근거] 규칙 곁에 — 일반지식은 라운드 발언이라 [무근거] 가 아니다. {r} 은 첫 라운드의 표시 번호.
+_GENERAL_CITE = (f"{_GENERAL_TAG} 항목에 기댄 결정 항목은 그 좌석의 라운드 발언이 출처다 — 출처 끝에 ·일반지식 을 붙여(예: [R{{r}}·좌석키·일반지식]) "
+                 "적고 [무근거] 로 적지 마라. ")
+
+
+def _breadth_off(opts) -> bool:
+    """심의 생각의 폭(W2 — 일반지식 칸 · 일반 시각 지정석)을 붙이지 않는 심의인가 — 리스크 심사 계열(의장 틀 risk-review · 리스크 앱이 띄운 패널 — D-18,
+    delib_subject.risk_family 와 같은 가름)."""
+    return (str(getattr(opts, "chair_template", "") or "").startswith("risk-review")
+            or str(getattr(opts, "started_by", "") or "") == "app")
+
+
+def _generalist_on(opts) -> bool:
+    """이 심의에 일반 시각 지정석을 앉히는가 — 손잡이(DELIB_GENERALIST_SEAT) · 요청(generalist)이 켰고 리스크 심사 계열이 아닐 때."""
+    return bool(getattr(opts, "generalist", 0)) and not _breadth_off(opts)
+
+
+def _general_items(v) -> list:
+    """첫 라운드 general 칸 → 글 항목 목록. 꼴만 본다(내용은 거르지 않는다) — 글 하나는 한 항목, 배열은 글 · 객체 항목을 받고, 그 밖(수 · 참거짓 · 빈 값)은
+    버린다. 좌석이 스스로 붙인 표시는 뗀다(보일 때 한 번만 붙인다)."""
+    out = []
+    for x in (v if isinstance(v, list) else [v]):
+        s = (_item_text(x, 0) if isinstance(x, dict) else x if isinstance(x, str) else "").strip()
+        if s.startswith(_GENERAL_TAG):
+            s = s[len(_GENERAL_TAG):].strip()
+        if s:
+            out.append(s)
+    return out
+
+
+def _with_general_tag(o):
+    """직렬화용 사본 — general 칸의 항목마다 표시를 단다(다음 라운드 좌석 · 의장 · 라운드 전사가 [일반지식] 으로 읽는다). 칸이 없으면 그대로, 꼴이 틀려
+    항목이 없으면 빈 배열이라 직렬화(_ser)가 뺀다."""
+    if not isinstance(o, dict) or "general" not in o:
+        return o
+    return {**o, "general": [f"{_GENERAL_TAG} {x}" for x in _general_items(o["general"])]}
+
+
+def _general_seen(rounds_data: list, personas: list) -> bool:
+    """의장에게 일반지식의 무게를 알릴 심의인가 — 좌석이 일반지식 칸을 냈거나 일반 시각 지정석이 앉았다."""
+    return (any(p.get("key") == _GENERALIST_SEAT["key"] for p in personas)
+            or any(isinstance(o, dict) and _general_items(o.get("general")) for lst, _t in rounds_data for o in lst))
+
+
+def _num_src_rows(lst: list) -> list:
+    """결정문 수치 대조의 출처로 셀 라운드 발언 — 일반지식 칸과 일반 시각 지정석의 발언은 뺀다. 둘 다 카드 · 근거 밖에서 낸 말이라 거기에만 있는 수치를
+    의장이 옮기면 출처 없는 수치다(DB-3 — 출처 없는 수치 금지는 그대로). 같은 수치가 근거 · 지식카드 · 조회 결과에도 있으면 그쪽이 출처다."""
+    return [{k: v for k, v in o.items() if k != "general"} if isinstance(o, dict) else o for o in lst
+            if not (isinstance(o, dict) and o.get("persona") == _GENERALIST_SEAT["key"])]
 
 
 # 리스크 심사 좌석 계약 — 도메인마다 '1R 발언 전에 무엇을 실제로 호출하고 무엇을 인용해야 하는가'를
@@ -1765,14 +1841,14 @@ _INT_KEYS = ("evidence_prepass", "rebut_quote", "prose_first", "cross_exam", "an
              "chair_bestof", "chair_cite", "undecided", "parse_retries", "rounds",
              "free_tools", "tool_budget", "stop_after_round", "build_plan",
              "rounds_so_far", "save_report", "append_to_report_id", "rescreen",
-             "persona_knowledge", "sealed", "wiki")
+             "persona_knowledge", "sealed", "wiki", "generalist")
 # 그 가운데 켜고 끄는 것(0|1)은 낱말로도 받는다. voc 는 off 로 끄고 persona_knowledge 는 0 으로 끈다 —
 # 안내에 나란히 적혀 있어, 소급 검증을 손으로 꾸리는 호출자는 둘 다 "off" 로 보낸다. int("off") 는 예외라
 # 기본값(켜짐)이 말없이 남았고 오늘의 지식카드가 실렸다. 개수(rounds·tool_budget 등)는 낱말을 안 받는다.
 # sealed 는 여기 없다 — 못 읽는 값을 닫힌 쪽으로 읽어야 해서 _seal 이 먼저 0/1 로 맞춘다.
 _ONOFF_KEYS = frozenset(("evidence_prepass", "rebut_quote", "prose_first", "cross_exam", "anchor",
                          "chair_cite", "undecided", "free_tools", "stop_after_round", "build_plan", "save_report",
-                         "rescreen", "persona_knowledge", "wiki"))
+                         "rescreen", "persona_knowledge", "wiki", "generalist"))
 _ONOFF_WORDS = {"off": 0, "false": 0, "no": 0, "on": 1, "true": 1, "yes": 1}
 
 
@@ -1872,6 +1948,8 @@ def _resolve_opts(req_opts):
         evidence_prepass=_EVIDENCE_PREPASS, rebut_quote=_REBUT_QUOTE, prose_first=_PROSE_FIRST,
         cross_exam=_CROSS_EXAM, anchor=_ANCHOR, chair_bestof=_CHAIR_BESTOF, chair_cite=_CHAIR_CITE,
         undecided=_UNDECIDED,
+        # 일반 시각 지정석(HWAXPortal docs/delib-breadth W2b) — 1 이면 앉힌다(리스크 심사 계열은 켜도 앉지 않는다 — _generalist_on).
+        generalist=_GENERALIST,
         parse_retries=_PARSE_RETRIES, rounds=3, timeout_s=None, reasoning_effort=None,
         # 이어하기(사람 개입 스티어링) — 사람 의견 주입 + 이전 심의 요약 + 전문가 재사용(발굴 생략)
         human_note="", continue_summary="", continue_personas=[],
@@ -2084,7 +2162,7 @@ def _resolve_opts(req_opts):
         cp = req_opts.get("personas")
         if isinstance(cp, list):
             # origin 승계 — 호출자(리스크 심사 러너 등)가 좌석 성격을 구분해 보내면 그대로 쓴다.
-            # 화이트리스트는 _origin_label 이 아는 5종이다. 밖·미지정은 종전대로 carry 다(setdefault 와 같은 값).
+            # 화이트리스트는 _origin_label 이 아는 6종이다. 밖·미지정은 종전대로 carry 다(setdefault 와 같은 값).
             # 이 심의의 지정 반대석은 상한에 세지 않는다 — 스트림이 상한 **밖에서** 다시 앉힌다(MAX_REQ_SEATS 주석).
             # 이어하기는 이전 좌석을 지정석째 되넘기므로, 세면 꽉 찬 패널을 이어갈 때마다 앉아 있는 지정석을
             # '뺐다' 고 카드와 원장에 적었다(읽는 사람은 상한 설정을 올리려 든다). 다른 틀의 반대석은 그대로
@@ -3530,11 +3608,17 @@ def _say_of(rnd: int, d: dict, full: bool = False) -> str:
         rec = clip(d.get("recommendation"), 300)
         if rec:
             say = (say + f"\n\n저는 이렇게 봅니다 — {rec}").strip()
+        # 일반지식 칸(W2a) — 항목마다 표시를 단다. 기록용은 다른 칸처럼 항목마다 한 줄, 버블은 한 줄로 이어 줄인다(없으면 종전 글 그대로).
+        gen = _general_items(d.get("general"))
         if full:
             for label, key in (("해석", "reads"), ("우려", "concerns")):
                 body = listed(d.get(key))
                 if body:
                     say = (say + f"\n\n{label} —\n{body}").strip()
+            if gen:
+                say = (say + "\n\n카드 밖 관점 —\n" + "\n".join(f"- {_GENERAL_TAG} {x}" for x in gen)).strip()
+        elif gen:
+            say = (say + f"\n\n{_GENERAL_TAG} " + clip("; ".join(gen), 200)).strip()
     elif rnd == 2:
         parts = []
         con = clip(joined(d.get("concede")), 200)
@@ -7359,6 +7443,29 @@ async def _deliberation_stream(app, question: str, groups: list, opts=_DEFAULT_O
         yield _sse("error", {"code": "no_personas",
                              "message": "관련 전문 페르소나를 충분히 찾지 못했습니다(AIDataHub 에이전트 등록 확인)."})
         yield _sse("done", {}); return
+    # 일반 시각 지정석(HWAXPortal docs/delib-breadth W2b) — 지정 반대석 뒤에 앉힌다. 위 최소 두 석 판정에는 세지 않는다(카드에서 나온 좌석이 모자란 심의를
+    # 이 좌석이 채워 돌리지 않게). 되살릴 때(_pre)는 끊기기 전에 앉은 좌석 그대로다. 끈 심의(손잡이 · 요청 · 리스크 심사 계열)는 이어받은 자리도 비운다 —
+    # 끈다는 것은 이 심의에 그 좌석이 없다는 뜻이다. 상한(MAX_REQ_SEATS)은 이 심의의 지정 반대석을 뺀 좌석으로 센다(_resolve_opts 의 이어받은 좌석과 같은
+    # 셈) — 찼으면 앉히지 않고 상태줄 · 카드로 알린다(아무도 빼지 않는다).
+    _gs = _GENERALIST_SEAT
+    if _pre is None:
+        _g_had = any(p["key"] == _gs["key"] for p in personas)
+        if not _generalist_on(opts):
+            if _g_had:
+                personas = [p for p in personas if p["key"] != _gs["key"]]
+                yield _sse("status", {"step": f"{_gs['label']} 뺌 — " + ("리스크 심사 계열에는 앉지 않는다" if _breadth_off(opts)
+                                                                        else "이 심의는 그 좌석을 껐다(generalist)"),
+                                      "tool": None})
+        elif not _g_had:
+            if sum(1 for p in personas if p["key"] != (_adv or {}).get("key")) < MAX_REQ_SEATS:
+                personas.append({"key": _gs["key"], "role": _gs["role"], "origin": "generalist"})
+                yield _sse("status", {"step": f"지정 좌석 — {_gs['label']}", "tool": None})
+            else:
+                _g_msg = (f"{_gs['label']}을 앉히지 못했다 — 좌석 상한 {MAX_REQ_SEATS}석이 이미 찼다(지정 반대석은 상한 밖이다). 카드 밖 관점은 "
+                          "좌석마다 첫 라운드의 일반지식 칸으로만 들어온다.")
+                yield _sse("status", {"step": _g_msg, "tool": None, "knob": "DELIB_MAX_SEATS"})
+                yield _delib("evidence", source="일반 시각 지정석 미착석", included=False, notice=True, knob="DELIB_MAX_SEATS",
+                             text=_g_msg)
     yield _sse("status", {"step": "참여 전문가: " + ", ".join(p["key"] for p in personas), "tool": "get_agent_session",
                           "personas": [p["key"] for p in personas]})
     # 소개 카드용 역할 — 짧은 요약이 아니라 '이 전문가가 뭔지'가 보이게 넉넉히(프론트가 접어 표시).
@@ -7762,7 +7869,8 @@ async def _deliberation_stream(app, question: str, groups: list, opts=_DEFAULT_O
 
     def _ser_kind(o, kind, clip=None):  # 라운드 성격별 직렬화 키(다음 라운드 컨텍스트·회의록용). clip — _ser_val
         if kind == "initial":
-            return _ser(o, ("lens", "reads", "recommendation", "concerns"), primary="lens", clip=clip)
+            # 일반지식 칸(W2a)은 항목마다 표시를 달아 싣는다 — 다음 라운드 좌석 · 의장이 근거와 갈라 읽는다(칸이 없으면 종전 글 그대로).
+            return _ser(_with_general_tag(o), ("lens", "reads", "recommendation", "concerns", "general"), primary="lens", clip=clip)
         if kind == "deepen":
             return _ser(o, ("concede", "rebut", "deepen"), primary="deepen", clip=clip)
         return _ser(o, ("final_position", "non_negotiable", "vote", "stance")
@@ -7866,12 +7974,15 @@ async def _deliberation_stream(app, question: str, groups: list, opts=_DEFAULT_O
         yield _sse("status", {"step": f"{_dr(rnd)}라운드 — {rlabel}", "tool": None})
 
         if kind == "initial":
-            prompt_fn = lambda p: ((base_blind if (_has_blind and (_anon1r or p.get("origin") == "new")) else base) +
+            # 일반지식 칸(W2a — _GENERAL_ASK)은 리스크 심사 계열에는 묻지 않는다(D-18 — 그 심의의 1라운드 지시는 종전 글자 그대로다). 요구 키가 아니다(required 그대로).
+            _gask, _gkey = ("", "") if _breadth_off(opts) else (_GENERAL_ASK, "general:[],")
+            prompt_fn = lambda p, _gask=_gask, _gkey=_gkey: (  # noqa: E731
+                (base_blind if (_has_blind and (_anon1r or p.get("origin") == "new")) else base) +
                 "\n당신의 관점(lens — 2~4문장, 구체적으로), 위 주제·근거에 실제로 주어진 정보와 당신 도메인의 "
                 "확립된 표준·경험칙에 대한 해석(reads — 배열, 접근할 수 없는 데이터·수치를 지어내지 말고 "
                 "경험칙에는 (경험칙) 표기), 권장안(recommendation — 2~4문장), "
-                "이 주제에서 당신 도메인이 놓칠 리스크(concerns — 최소 2개), 현재 입장 한 줄 요약(position_short)을 "
-                "JSON {lens,reads:[],recommendation,concerns:[],position_short} 로. 한 줄 요약은 position_short 에만 — "
+                "이 주제에서 당신 도메인이 놓칠 리스크(concerns — 최소 2개), " + _gask + "현재 입장 한 줄 요약(position_short)을 "
+                "JSON {lens,reads:[],recommendation,concerns:[]," + _gkey + "position_short} 로. 한 줄 요약은 position_short 에만 — "
                 "나머지 필드를 한 줄로 줄이지 마세요.")
             required, validator_fn, render = ("lens", "recommendation"), None, 1
 
@@ -8402,6 +8513,10 @@ async def _deliberation_stream(app, question: str, groups: list, opts=_DEFAULT_O
     cite_note = ("각 결정사항 항목 끝에 근거가 된 라운드 발언 출처를 [R2·페르소나키] 형식으로 표기하고, "
                  "어느 라운드에도 근거가 없는 항목은 [무근거] 로 표기하라. "
                  if opts.chair_cite else "")
+    # 일반지식(W2 — DB-3) — 좌석이 낸 [일반지식] 은 라운드 발언이라 [무근거] 가 아니고, 잰 근거도 아니다. 좌석이 그 칸을 냈거나 일반 시각 지정석이 앉은
+    # 심의에만 붙는다(아니면 종전 글 그대로). 리스크 심사 계열에는 붙이지 않는다(D-18).
+    _gen_note = ((_GENERAL_CHAIR + (_GENERAL_CITE.format(r=_dr(1)) if opts.chair_cite else ""))
+                 if not _breadth_off(opts) and _general_seen(rounds_data, personas) else "")
     ev_note = _evidence_note(ev_count)
     chair_items = _CHAIR_ITEMS.get(opts.chair_template, _CHAIR_ITEMS["default"])
     doc_title = {"sim-plan": "해석 계획서", "test-plan": "시험 계획서",
@@ -8438,7 +8553,7 @@ async def _deliberation_stream(app, question: str, groups: list, opts=_DEFAULT_O
            "명시하라. " if ev_count["tool"] == 0 else "") +
         "(0) 참여 도메인과 커버리지 한계 — 위 좌석 구성을 한 문단으로 기록하고, "
         "이 문제에 관련되나 착석하지 않은 인접 도메인이 있으면 명시하라(없으면 없다고 쓰라), "
-        + chair_items + " " + cite_note +
+        + chair_items + " " + cite_note + _gen_note +
         # 종전엔 "라운드별 심화·수렴을 드러내라"를 무조건 요구했다. 그러면 과정 서술이 분량을
         # 먹고 종합을 밀어낸다 — 읽는 사람이 먼저 알아야 할 건 결론의 그림이다. 투명성은
         # 유지하되(여전히 드러내야 한다) 자리를 한 항목으로 묶는다.
@@ -8714,9 +8829,12 @@ async def _deliberation_stream(app, question: str, groups: list, opts=_DEFAULT_O
     #   으로 찍혔다(S26U 피드백 1-10). 좌석의 원 발언(의장에게 간 전사는 값 상한·좌석 몫에서 줄인 것일 수 있다)과
     #   좌석이 실제로 받은 것을 함께 본다. 호출자가 보낸 근거 목록(opts.evidence)은 통째로 넣지 않는다 —
     #   예산을 넘겨 빠진 항목은 아무도 못 봤고, 실린 항목은 chair_human 에 이미 있다.
+    # 일반지식(W2 — DB-3)이 있는 심의는 의장 프롬프트 대신 라운드 전사를 뺀 고정부(base · chair_tail)를 센다 — 전사에 실린 일반지식 칸 · 일반 시각 지정석의
+    # 말은 수치의 출처가 아니다. 라운드 발언은 아래 원 발언에서 그 둘을 빼고 센다(_num_src_rows). 없는 심의는 종전 그대로다.
+    _gen_x = _general_seen(rounds_data, personas)
     _num_src = "\n".join(
-        [chair_human, question or ""]
-        + [json.dumps(lst, ensure_ascii=False, default=str) for lst, _t in rounds_data]
+        ([base, chair_tail] if _gen_x else [chair_human]) + [question or ""]
+        + [json.dumps(_num_src_rows(lst), ensure_ascii=False, default=str) for lst, _t in rounds_data]
         + list(knowledge_by_key.values()) + seat_lookups
         + [f"{_t}({_a}): {_o}" for _r, _s, _t, _a, _o in gather_pool])
     _bad_num = [] if (_chair_failed or _rint is not None) else unsourced_numbers(decision, _num_src, limit=0)

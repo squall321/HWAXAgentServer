@@ -314,6 +314,9 @@ _EVID_DESC = (
 _ADV_DESC = (
     "advanced(품질 손잡이 dict, 보통 비운다) — free_tools·tool_budget·chair_bestof·chair_cite·"
     "rebut_quote·cross_exam·anchor·evidence_prepass·prose_first·undecided·reasoning_effort·parse_retries · "
+    # 일반 시각 지정석(HWAXPortal docs/delib-breadth W2b) — 기본 켬이라 끄는 법을 적는다. 기본값은 엔진 손잡이에서 읽는다.
+    f"generalist(일반 시각 지정석: 1|0 — 지식카드 없이 일반 공학 지식으로만 말하는 지정석 하나를 앉힌다. 지금 기본 "
+    f"{'켬' if _engine._GENERALIST else '끔'}(서버 설정 DELIB_GENERALIST_SEAT). 좌석 상한이 찼으면 앉지 않고 알린다. 리스크 심사에는 켜도 앉지 않는다) · "
     # 종전엔 이름만 있었다 — '심의 타임아웃' 으로 읽고 심의 전체 시간을 넣거나, 엔진이 받는 최대값을 몰라
     # 넘겨 보내고 말없이 죄였다. 범위는 엔진 상수에서 읽어 적는다.
     f"timeout_s(**LLM 호출 1회**의 한도(초) — 심의 전체 시간이 아니다. 심의에는 전체 시간 한도가 없다. "
@@ -580,6 +583,9 @@ def _adv_props() -> dict:
         "evidence_prepass": f"정량 근거 선주입 {onoff} — 시작 전에 도구를 불러 발췌를 깐다.",
         "prose_first": f"산문 논증 뒤 JSON {onoff} — 형식 강제를 늦춘다.",
         "undecided": f"판정 불가 허용 {onoff}(기본 꺼짐) — 앉은 좌석의 과반이 판정 불가면 결정문 결론부가 측정 계획이 된다.",
+        "generalist": (f"일반 시각 지정석 {onoff}(지금 기본 {'켬' if _engine._GENERALIST else '끔'} — 서버 설정 DELIB_GENERALIST_SEAT) — 지식카드 없이 "
+                       "일반 공학 지식으로만 말하는 지정석 하나(delib-generalist)를 앉힌다. 좌석 상한 안에 앉고 찼으면 앉지 않고 evidence_omitted 에 알린다. "
+                       "리스크 심사에는 켜도 앉지 않는다."),
         "reasoning_effort": f"LLM 생각 깊이 — {'|'.join(_engine._EFFORTS)}(비우면 서버 기본값, 다른 값은 기본값으로 돌고 evidence_omitted 에 알린다).",
         "parse_retries": "좌석 발언 JSON 을 못 읽을 때 다시 부르는 횟수(정수) — quiet_ok_s 셈에 든다.",
         "timeout_s": (f"**LLM 호출 1회**의 한도(초) — 심의 전체 시간이 아니다(심의에는 전체 시간 한도가 없다). 좌석 발언 · 자유 조회 스텝 · 의장 · 요약 "
@@ -784,7 +790,7 @@ async def deliberate_start(
         wiki: True 면 결정문을 MX 백서 LLM 위키에도 남긴다(기본 False — 뜻은 _A_WIKI).
         advanced: 품질 손잡이 그대로 전달 — free_tools · tool_budget · chair_bestof · chair_cite ·
                   rebut_quote · cross_exam · anchor · evidence_prepass · prose_first · undecided ·
-                  parse_retries · timeout_s · voc · persona_knowledge · chair_template · sealed.
+                  generalist · parse_retries · timeout_s · voc · persona_knowledge · chair_template · sealed.
                   보통 비운다(뜻은 _ADV_DESC).
         subject: 과제 주제 {sp_task, round, text, artifacts} — 꼴을 보고 SP 과제 key 를 서버가 다시 풀어 확인한 뒤 잡 기록에 싣는다
                  (_subject_for · delib_subject). 리스크 심사 계열이면 거절한다. 뜻은 _A_SUBJECT.

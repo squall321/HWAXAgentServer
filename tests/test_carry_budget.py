@@ -30,7 +30,9 @@ _OPT = [f"<안{i}>" + "안" * 29000 + f"</안{i}>" for i in range(8)]
 def _carry_of(human):
     """좌석 프롬프트에서 조항 블록과 후보안 블록의 몸통."""
     nn = human.split("[이전 심의의 양보 불가 조항", 1)[1].split("이 조항을 뒤집으려면", 1)[0]
-    op = human.split("[후보안 — 이 중에서 고른다", 1)[1].split("\n\n[", 1)[0] if "[후보안 — " in human else ""
+    # 후보안 블록 뒤에는 첫 라운드 지시가 곧바로 붙는다 — 그 지시(일반지식 칸이 붙어 길어졌다)는 블록이 아니라 거기서 끊는다.
+    op = (human.split("[후보안 — 이 중에서 고른다", 1)[1].split("\n\n[", 1)[0].split("\n당신의 관점(", 1)[0]
+          if "[후보안 — " in human else "")
     return nn, op
 
 

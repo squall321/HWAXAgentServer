@@ -1040,10 +1040,15 @@ def seats_running() -> int:
 
 def _seats_est(opts: dict) -> int:
     """좌석이 앉기 전의 어림 — 지정 좌석이 있으면 그 수(상한 DELIB_MAX_SEATS) + 1(종류마다 엔진이 더하는 반대석 · 고정석 몫), 없으면 자동 발굴
-    기본(DELIB_PERSONAS + DELIB_COUNTER_SEATS) + 1. 넉넉한 쪽으로 어림한다 — 적게 어림하면 앉는 순간 상한을 넘는다. 앉으면 실제 수로 고친다."""
-    from deliberation import _COUNTER_SEATS, MAX_REQ_SEATS, N_PERSONAS  # noqa: PLC0415 — 늦은 import(순환 방지)
+    기본(DELIB_PERSONAS + DELIB_COUNTER_SEATS) + 1. 넉넉한 쪽으로 어림한다 — 적게 어림하면 앉는 순간 상한을 넘는다. 앉으면 실제 수로 고친다.
+    일반 시각 지정석(HWAXPortal docs/delib-breadth W2b)이 앉을 심의면 하나 더 — 좌석 상한 안에 앉으므로 지정 좌석이 상한을 채웠으면 세지 않는다."""
+    from deliberation import (_COUNTER_SEATS, MAX_REQ_SEATS, N_PERSONAS, _generalist_on,  # noqa: PLC0415 — 늦은 import(순환 방지)
+                              _resolve_opts)
     req = [p for p in (opts.get("personas") or []) if isinstance(p, dict)]
-    return (min(len(req), MAX_REQ_SEATS) if req else N_PERSONAS + max(0, _COUNTER_SEATS)) + 1
+    n = min(len(req), MAX_REQ_SEATS) if req else N_PERSONAS + max(0, _COUNTER_SEATS)
+    _gen = n < MAX_REQ_SEATS and _generalist_on(_resolve_opts({k: opts[k] for k in ("generalist", "chair_template", "started_by")
+                                                               if k in opts}))
+    return n + (1 if _gen else 0) + 1
 
 
 def _running_of(owner: str) -> list[str]:
