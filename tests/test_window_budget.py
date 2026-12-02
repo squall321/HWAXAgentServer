@@ -6,6 +6,8 @@
 # 이 값들을 창에서 유도하되, 좁은 창은 종전 동작을 지킨다(바닥값) — dev 의 16K 모델에서 좌석이 넘치면 안 된다.
 #
 # 앞 절반은 **특성화**다 — 구현 전 코드에서 뜬 값이고, 좁은 창에서는 한 글자도 달라지면 안 된다.
+# 12-02 부터 20만 토큰 창은 지식카드 · 조회 턴 역할 · 사전 컨텍스트 셈이 달라졌다(중간 창 — tests/test_window_budget_mid,
+# HWAXPortal docs/delib-breadth W1). 이 파일의 20만 창 시험은 그대로인 값(직전 라운드 · 값당 700자 · 지정 도구 · 요약 등)만 본다.
 #
 #   실행:  .venv/bin/python -m pytest tests/test_window_budget.py -q
 import asyncio
@@ -42,14 +44,15 @@ def _win(tokens):
 
 # ── 특성화 — 좁은 창은 종전 값 그대로 ───────────────────────────────────────────────
 # (사전 컨텍스트, 근거, 챗 맥락, 공용 조회 1·2·3·8라운드, 의장 라운드당(고정부 100,000자·3라운드))
+# 20만 토큰 창은 12-02 부터 중간 창이다(지식카드 목표 몫 · 몫 전부를 사전 컨텍스트에서 뗀다) — 그 값은 tests/test_window_budget_mid 가
+# 못박는다(종전 값 95,976 · 67,183 · 28,792 도 거기 적었다, HWAXPortal docs/delib-breadth W1).
 _OLD = {
     16384: (2000, 2000, 1000, [600, 600, 600, 600], 6000),
     128000: (25668, 17967, 7700, [3850, 3850, 3850, 3850], 6000),
-    200000: (95976, 67183, 28792, [8000, 14396, 14396, 14396], 28892),
 }
 
 
-@pytest.mark.parametrize("tokens", _SMALL)
+@pytest.mark.parametrize("tokens", tuple(_OLD))
 def test_좁은_창의_예산은_종전_값_그대로다(tokens):
     _win(tokens)
     pre, evid, chat, share, dec = _OLD[tokens]
@@ -108,7 +111,7 @@ class _Msg:
 _ROLE = "".join(f"<{i:02d}>" + "역" * 36 for i in range(50))      # 2,000자 — 40자마다 꼬리표
 
 
-@pytest.mark.parametrize("tokens", _SMALL)
+@pytest.mark.parametrize("tokens", (16384, 128000))
 def test_좁은_창의_조회_단계는_역할_앞_280자만_받는다(tokens):
     _win(tokens)
     rec = _Recorder()
@@ -138,12 +141,13 @@ def _worst_seat_chars():
     """좌석 발언 턴 하나에 실릴 수 있는 가변부의 최악 합(자) — 근거·챗 맥락·직전 라운드·덧붙는 몫 전부.
 
     넓은 창은 조항·후보안의 합(carry)과 지정 좌석 역할(role) 몫도 더한다 — 종전엔 이 둘이 셈에 없어, 항목마다 29,077자까지
-    받는 조항 12건·후보안 8건이 창을 넘는 것을 이 시험이 보지 못했다(A23-3). 좁은 창의 그 둘은 종전 항목 상한(합 19,600자)이
-    묶는 회계 밖 값 그대로다(D-22 — 작은 창 박스용 장치를 만들지 않는다)."""
+    받는 조항 12건·후보안 8건이 창을 넘는 것을 이 시험이 보지 못했다(A23-3). 중간 창(20만 · 26만 토큰 — _mid)도 더한다(그 창은
+    둘을 사전 컨텍스트에서 뗀다). 좁은 창의 그 둘은 종전 항목 상한(합 19,600자)이 묶는 회계 밖 값 그대로다(D-22 — 작은 창 박스용
+    장치를 만들지 않는다)."""
     return (d._evid_budget() + d._chat_ctx_budget() + d._seat_ctx() + d._lookup_budget()
             + max(d._share_budget(r) for r in range(1, 9)) + d._tool_inject_caps()[1] + d._summary_max()
             + d._human_note_max() + d._knowledge_budget()
-            + ((d._carry_max() + d._role_req_max()) if d._wide() else 0))
+            + ((d._carry_max() + d._role_req_max()) if d._wide() or d._mid() else 0))
 
 
 def test_넓은_창은_직전_라운드_몫이_창에서_는다():
