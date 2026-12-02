@@ -1309,6 +1309,9 @@ def _apply(job: dict, event: str, data: dict) -> None:
                 job.pop("report_figures", None)
         elif kind == "plain":
             job["plain"] = data.get("text") or data.get("content")
+        elif kind == "commentary":
+            # 의장 해설(HWAXPortal docs/delib-breadth W3) — 결정문 끝에도 절로 붙어 있다. 어느 모델이 지었는지(by — claude · llm)를 칸으로 남긴다.
+            job["commentary"] = {"text": data.get("text"), "model": data.get("model"), "by": data.get("by")}
         elif kind == "turn":
             # 좌석 발언. 이것이 없으면 결과만 있고 과정이 없는 심의가 된다(이어하기·원장 제출의 재료).
             # say 는 화면용으로 줄인 글이고, 줄였을 때는 줄이지 않은 발언이 say_full 로 함께 온다(transcript 가
@@ -2134,7 +2137,8 @@ def _sweep_tmp() -> None:
 def resume_info(job: dict) -> dict | None:
     """재기동으로 끊긴(interrupted) 잡을 이어 돌릴 재료 — {rounds_done, total_rounds, rounds_left, args, resumed_by}. 아니면 None.
 
-    끝난 라운드는 단계로 센다 — 라운드 N 에 들어서면(stage rN) 앞의 N-1 이 끝난 것이고, 의장 결정 이후 단계(decide · explain · report)면 전부다.
+    끝난 라운드는 단계로 센다 — 라운드 N 에 들어서면(stage rN) 앞의 N-1 이 끝난 것이고, 의장 결정 이후 단계(decide · explain · commentary · report)면
+    전부다.
     단계 rN 에서 끊긴 라운드는 일부 좌석만 말했을 수 있어 세지 않는다. 라운드를 세는 것은 단이 하나인 잡(단 열쇠 main · tp — 한 단 심의 · 시험
     설계)이다(HA-09 S4 — 종전엔 엔진 general 만 셌다). 다단 심의(sim-plan · build-plan)는 단 사이 승계가 엔진 안에 있어 요약 길(새 잡)이 끝난
     라운드로 잇지 않는다(rounds_done 0 — 체크포인트로 끝난 단을 건너뛰고 끊긴 단을 처음부터). 그 단 안을 잇는 것은 제자리 이어하기(seat_resume 의
@@ -2150,7 +2154,7 @@ def resume_info(job: dict) -> dict | None:
     if one and total:
         if stage.startswith("r") and stage[1:].isdigit():
             done = max(0, min(total, int(stage[1:]) - 1))
-        elif stage in ("decide", "explain", "report"):
+        elif stage in ("decide", "explain", "commentary", "report"):
             done = total
     # 좌석 단위 재개 요약(HA-09 S1) — 끊기는 자리에서 적는다(_mark_interrupted). 없으면(이 판 이전에 끊긴 잡) 재개 자료가 없다고 답한다.
     # 끝난 라운드는 일지가 더 정확히 안다 — 라운드 끝 줄(e:round_end)은 그 라운드의 턴이 모두 원장에 접힌 뒤에 적히는데, 단계는 다음 라운드에
@@ -2300,6 +2304,8 @@ def summary(job: dict, *, full: bool = False) -> dict:
     if full:
         out["decision"] = job.get("decision") or job.get("result_text")
         out["plain"] = job.get("plain")
+        if job.get("commentary"):
+            out["commentary"] = job["commentary"]     # 의장 해설(W3) — 지은 심의만 칸이 있다(결정문 끝의 절과 같은 글)
         out["warnings"] = job.get("warnings") or []
         out["warnings_total"] = int(job.get("warnings_total") or len(out["warnings"]))
         out["evidence_omitted"] = job.get("evidence_omitted") or []

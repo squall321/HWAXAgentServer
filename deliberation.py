@@ -8853,6 +8853,23 @@ async def _deliberation_stream(app, question: str, groups: list, opts=_DEFAULT_O
                      + ", ".join(f"`{v}`" for v in _bad_num[:6]))
         yield _sse("status", {"step": f"결정문 수치 대조 — 출처 미확인 {_cnt}", "tool": None})
 
+    # 4d) 의장 해설(HWAXPortal docs/delib-breadth W3) — 결정문이 난 뒤 의장이 배경지식을 덧붙여 결론까지의 논리를 설명하는 절을 결정문 끝에 붙인다.
+    #     결정은 바꾸지 않는다. 쉬운 설명 · 두 대조(웹 인용 · 수치) **뒤**다 — 해설의 「일반적으로 ~ 범위」 수치가 결정문 수치 대조에 '의장이 지어낸
+    #     값' 으로 섞이지 않게(결정의 근거가 아니다 — DB-3). 보고서 저장 앞이라 RA 보고서 · 잡 원장 · 대화 사본이 같은 결정문을 받는다. 모델 고르기 ·
+    #     입력 맞추기 · 지시문 · 절 꼴은 delib_commentary 가 맡는다. 짓지 않는 단(의장 실패 · 리스크 심사 계열 · 손잡이 off)은 단계 사건도 내지
+    #     않는다. 보고서 단계를 되살렸으면(S3 e:report_intent) 다시 부르지 않는다 — 그 줄의 결정문(아래에서 덮는다)에 이미 붙어 있다.
+    import delib_commentary  # noqa: PLC0415 — 이 단계만 쓴다
+    _cm = delib_commentary.choose(opts, llm, chair_failed=bool(_chair_failed), ext=_ext)
+    if _cm is not None:
+        yield _delib("stage", stage=delib_commentary.STAGE)
+        if _rint is None:
+            _cm_out: dict = {}
+            async for _c in delib_commentary.run(_cm, question=question, decision=decision, plain=_plain, rounds=rounds_data,
+                                                 personas=personas, last=last_list, evidence=opts.evidence, pool=gather_pool,
+                                                 undecided=_undecided_on(opts), dr=_dr, out=_cm_out):
+                yield _c
+            decision = _cm_out.get("decision", decision)
+
     # 5) Report Archive 기록(옵션·best-effort — 템플릿 있으면)
     # save_report=0 이면 도구 호출을 건너뛴다(블록 조립은 순수 문자열이라 비용이 없다).
     # 탐색적 심의까지 RA 를 어지럽히지 않게 하는 스위치이고 비용 문제이기도 하다 — 실측에서

@@ -111,6 +111,7 @@ import external_llm as _external_llm
 import vision as _vision
 import sc_gate as _sc_gate   # 자기검증 관문 — 바꿀 곳을 이번 턴 도구 결과 원문과 다시 대조한다(HWAXPortal docs/request-1030 HA-27)
 import deliberation as _delib_engine   # DELIB_IMAGES 는 모듈로 읽는다 — 이름으로 가져오면 엔진을 다시 읽은 뒤(시험의 reload) 다른 문맥 변수를 쥔다
+import delib_commentary as _delib_commentary   # 심의 의장 해설의 Claude 자리(HWAXPortal docs/delib-breadth W3) — 웹 심의 입구가 그 사람의 권한으로 건다
 import review_gate as _review_gate
 import status_wait as _status_wait_mod   # 챗 턴의 잡 상태 조회를 코드가 기다린다(HWAXPortal docs/request-1030 HA-28)
 import ui_panels as _ui   # 포털 챗의 MCP Apps 패널 — 표지가 있는 턴만 패널 도구를 묶고 ui_resource 를 낸다(HWAXPortal docs/request-1027 HA-20)
@@ -994,6 +995,8 @@ def _chat_llm_of(app_) -> object:
 # dev 는 Claude 가 정본, cae00 은 운영자가 지정한 사람만 Claude 이고 나머지는 지금 길(Qwen → GLM) 그대로다. 챗 LLM 을 통째로 바꾸지 않고
 # Claude 를 덧붙인 챗 모델로 두어 요청마다 고른다(_claude_for). CLAUDE_CHAT_MODEL 이 비면 아무것도 바뀌지 않는다(꾸러미도 들이지 않는다).
 # 고르는 범위는 웹 챗 턴(ReAct · 챗 안 도구 계획 · 그 턴의 자기검증)뿐이다 — 띵킹 · 심의 · 카드 대조 · 루틴 실행기는 _chat_llm_of 그대로다.
+# 하나만 다르다 — 웹 심의의 의장 해설(결정문 뒤 후처리, 결정은 바꾸지 않는다)은 같은 판정으로 고른 사람이면 Claude 로 짓는다
+# (_delib_commentary_claude · HWAXPortal docs/delib-breadth W3 · DB-4).
 # 넘김은 호출 단위로 그 박스의 기본 챗 길(챗 전용 LLM 이 있으면 그것 — Qwen → GLM, 없으면 VLLM_*)이다 — 연결 실패 · 시간 초과 · 429 ·
 # 401/403 · 5xx(chat_claude.FALLBACK_ERRORS). 400 은 넘기지 않는다(설정 오류를 숨기지 않는다).
 #   CLAUDE_CHAT_MODEL            비면 꺼짐. 켤 때의 값(claude-opus-5-5)은 박스 .env 가 적는다 — 사람이 고르지 않으면 이 모델
@@ -1146,6 +1149,25 @@ def _claude_for(app_, req) -> object | None:
     picker = getattr(app_.state, "claude_chat_pick", None)
     pick = _claude_choice(app_, req)
     return picker.get(pick[0], pick[1]) if picker is not None and pick is not None else claude
+
+
+def _delib_commentary_claude(app_, req) -> dict | None:
+    """이 웹 심의 요청의 의장 해설(HWAXPortal docs/delib-breadth W3)을 Claude 로 지을 수 있으면 그 자리 {llm, model, effort, ctx, max_tokens},
+    아니면 None — 엔진이 이 심의의 LLM 으로 짓는다(delib_commentary). 판정은 웹 챗과 같다(_claude_eligible — 박스에 Claude 가 켜져 있고, 요청
+    시점 권한 · 사람 신원이 있고, FOR=all 이거나 feat:chat-claude). 새 권한을 만들지 않는다 — 심의 내용이 사외 API 로 가는 같은 반출을 이미
+    허가받은 사람이다(DB-4). 손잡이(DELIB_COMMENTARY)가 auto 가 아니면 고르지 않는다(Claude 쌍을 짓지 않는다).
+    모델은 박스 기본(CLAUDE_CHAT_MODEL — 사람이 웹 챗에서 고른 값은 읽지 않는다), 생각 깊이는 high — 박스가 고를 수 있게 둔 목록
+    (CLAUDE_CHAT_EFFORTS)에 high 가 없으면 박스 기본이다(운영자가 비용으로 좁힌 목록을 넘지 않는다). 챗 기본 길로의 넘김 사슬은 떼고 날
+    Claude 만 준다 — 넘겨받는 쪽(챗 전용 LLM)은 창도 모델 표시도 달라, 실패하면 엔진이 이 심의의 LLM 의 창에 다시 맞춰 짓고 그렇다고 알린다."""
+    if _delib_commentary.mode() != "auto" or not _claude_eligible(app_, req):
+        return None
+    info = getattr(app_.state, "claude_chat_info", None) or {}
+    model, de = info.get("model"), info.get("effort")
+    effort = "high" if "high" in (info.get("efforts") or [de]) else de
+    picker = getattr(app_.state, "claude_chat_pick", None)
+    llm = picker.get(model, effort) if picker is not None and model and effort else app_.state.claude_chat
+    return {"llm": getattr(llm, "runnable", llm), "model": model or "claude", "effort": effort,
+            "ctx": info.get("ctx_tokens"), "max_tokens": info.get("max_tokens")}
 
 
 def _claude_key_slot() -> str:
@@ -9838,6 +9860,9 @@ async def _with_delib_images(req, q: str, start):
                                           + (f" · {miss}장은 서버에서 지워졌거나 커서 못 실었다" if miss else "")
                                           + (f" · 오래된 {len(imgs) - len(pick)}장은 상한(VISION_HISTORY_IMAGES) 밖"
                                              if len(imgs) > len(pick) else ""), "tool": None})
+    # 의장 해설의 Claude 자리(HWAXPortal docs/delib-breadth W3) — 이 요청의 권한으로 판정해 엔진 태스크 문맥에 건다. 못 걸면(고르는 사람이 아니다 ·
+    # 박스에 Claude 가 없다 · 손잡이가 auto 가 아니다) None 이라 엔진이 이 심의의 LLM 으로 짓는다.
+    cm = _delib_commentary.CLAUDE.set(_delib_commentary_claude(app, req))
     try:
         async for chunk in start(req.delib_opts):
             yield chunk
@@ -9853,6 +9878,10 @@ async def _with_delib_images(req, q: str, start):
                 _delib_engine.INSIGHT_CARRY.reset(carry)
             except ValueError:   # 위와 같다
                 pass
+        try:
+            _delib_commentary.CLAUDE.reset(cm)
+        except ValueError:       # 위와 같다
+            pass
 
 
 async def _delib_image_evidence(req, q: str, imgs: list):
