@@ -1,4 +1,4 @@
-# 시험이 실 잡 원장·비우기 깃발에 쓰지 못하게 세 경로(DELIB_JOB_DIR·DRAIN_STATE_PATH·전문가 고르기 기준선 박스 자리 SEAT_EVAL_DIR)를 시험 세션 내내 임시 디렉터리로 돌려 두고, 셸이 내보낸 외부 응답자 값(EXTERNAL_LLM_*) · 호출 추적 스위치(CALL_TRACE_URL) · 프롬프트 앞부분 고정 손잡이(CHAT_STABLE_PREFIX) · 다른 허브 id 막이 · 상태 기다림 손잡이(CHAT_XHUB_ID_GATE · CHAT_STATUS_WAIT_POLL_S · CHAT_STATUS_TOOLS) · 패널 표지 손잡이(CHAT_UI_HOST · UI_RESOURCE_MAX_BYTES) · PC 폴더 손잡이(CHAT_LOCAL_FOLDER) · 웹 챗의 Claude 손잡이(CLAUDE_CHAT_*) · 토큰 절감 2판 스위치(DELEGATE_ENABLED · DRAFT_ENABLED · TRANSFORM_ENABLED · RESULT_ASK_ENABLED) · 공용 GLM 관문 손잡이(LLM_GATE*) · PC 에이전트 GLM 길 한도(PC_LLM_*) · 목적 묶음 손잡이(CHAT_TOOL_PURPOSE 등)를 지우며, 챗 자기검증(CHAT_SELF_CHECK) · 상태 기다림(CHAT_STATUS_WAIT_MAX_S) · 확인 관문(CHAT_CONFIRM_GATE)을 끈다, 형제 포털 리포의 코어 어휘표 · 운영자 정의(확인 관문 목록)는 시험마다 '없음' 으로 두며, 심의 MCP 의 앱 자리(mcp_server._APP)는 시험 끝에 시험 앞의 것으로 되돌린다, 심의 기본값 묶음(preset)의 박스 덧씌우기도 시험마다 '없음' 으로 둔다
+# 시험이 실 잡 원장·비우기 깃발에 쓰지 못하게 세 경로(DELIB_JOB_DIR·DRAIN_STATE_PATH·전문가 고르기 기준선 박스 자리 SEAT_EVAL_DIR)를 시험 세션 내내 임시 디렉터리로 돌려 두고, 셸이 내보낸 외부 응답자 값(EXTERNAL_LLM_*) · 호출 추적 스위치(CALL_TRACE_URL) · 프롬프트 앞부분 고정 손잡이(CHAT_STABLE_PREFIX) · 다른 허브 id 막이 · 상태 기다림 손잡이(CHAT_XHUB_ID_GATE · CHAT_STATUS_WAIT_POLL_S · CHAT_STATUS_TOOLS) · 패널 표지 손잡이(CHAT_UI_HOST · UI_RESOURCE_MAX_BYTES) · PC 폴더 손잡이(CHAT_LOCAL_FOLDER) · 웹 챗의 Claude 손잡이(CLAUDE_CHAT_*) · 토큰 절감 2판 스위치(DELEGATE_ENABLED · DRAFT_ENABLED · TRANSFORM_ENABLED · RESULT_ASK_ENABLED) · 공용 GLM 관문 손잡이(LLM_GATE*) · PC 에이전트 GLM 길 한도(PC_LLM_*) · 목적 묶음 손잡이(CHAT_TOOL_PURPOSE 등)를 지우며, 챗 자기검증(CHAT_SELF_CHECK) · 심의 의장 해설(DELIB_COMMENTARY) · 상태 기다림(CHAT_STATUS_WAIT_MAX_S) · 확인 관문(CHAT_CONFIRM_GATE)을 끈다, 형제 포털 리포의 코어 어휘표 · 운영자 정의(확인 관문 목록)는 시험마다 '없음' 으로 두며, 심의 MCP 의 앱 자리(mcp_server._APP)는 시험 끝에 시험 앞의 것으로 되돌린다, 심의 기본값 묶음(preset)의 박스 덧씌우기도 시험마다 '없음' 으로 둔다
 """시험마다 `delib_jobs.JOB_DIR` 을 임시 경로로 바꿔 끼우지만 그건 **시험이 끝나면 풀린다.**
 
 끝난 뒤에 도는 뒷정리가 하나라도 있으면(버려진 심의 태스크의 finally 가 그렇다) 그 기록은 모듈의 기본
@@ -60,6 +60,11 @@ os.environ.pop("CHAT_STABLE_PREFIX", None)
 # 챗 자기검증(CHAT_SELF_CHECK — 기본 켬)은 시험에서 끈다 — 챗 턴 시험들이 LLM 호출 수 · 흘린 글을 그대로 센다. 검증을 보는 시험은 제 손으로
 # 켠다(tests/test_chat_self_check.py · HWAXPortal docs/chat-self-check).
 os.environ["CHAT_SELF_CHECK"] = "0"
+
+# 심의 의장 해설(DELIB_COMMENTARY — 기본 auto, HWAXPortal docs/delib-breadth W3)도 시험에서 끈다 — 켜 두면 결정문 뒤에 LLM 호출이 하나 더 붙어,
+# 심의 시험들이 세는 LLM 호출 수 · 사건 차례 · 결정문 글이 바뀐다. 해설을 보는 시험은 제 손으로 켠다(tests/test_delib_commentary.py). 요청마다 읽는
+# 값이라 monkeypatch.setenv 로 바꾼다.
+os.environ["DELIB_COMMENTARY"] = "off"
 
 # 챗 상태 기다림(CHAT_STATUS_WAIT_MAX_S — 기본 600초)도 시험에서 끈다 — 켜 두면 상태 도구가 '도는 중' 을 준 턴 시험이 10초씩 자고, 되풀이 꼬리 ·
 # 반복 경고를 보는 시험의 글이 바뀐다. status_wait 가 import 때 한 번 읽는 값이다. 기다림을 보는 시험은 제 손으로 켠다(모듈 속성 —

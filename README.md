@@ -103,7 +103,7 @@ ChatDock (portal frontend)
 - **Resume an interrupted job** (R3 — the summary path; the owner's unchanged continue of a job with resume data resumes
   in place instead, see S1 below) — `deliberate_continue(previous_job_id=<interrupted job>)`, no human note needed.
   The status carries `resume{rounds_done, total_rounds, rounds_left, args, resumed_by}`: rounds done are counted from
-  the stage (entering round N means N−1 are done; `decide` · `explain` · `report` mean all). The new job carries each
+  the stage (entering round N means N−1 are done; `decide` · `explain` · `commentary` · `report` mean all). The new job carries each
   seat's last position of the finished rounds as its summary ("결정문은 아직 없다") — fitted **per seat** inside the length the
   engine takes for a summary (8,000 characters up to a 300K window, 29,077 on 1M), so a 20-seat panel loses no seat (long
   positions are cut to an equal share with their full length marked; a chained earlier decision summary gets at most a
@@ -461,6 +461,29 @@ has — no new LLM call. The engine still does not see the subject; the card car
   `{contract: "insight-cards/1", items, next_since, complete}`. The portal pulls it; the engine never pushes.
 - `POST /deliberate/subject/confirm {subject, groups, user_email, user_pat, chair_template?, started_by?}` resolves a subject
   with the M1 rule for the portal (workflow conversations, the owner's waiting queue). A person's PAT is required.
+
+### Chair commentary (portal docs/delib-breadth W3)
+
+After the plain explanation and the two audits (web citations · numbers), before the report, the chair explains the logic
+from evidence to conclusion with general domain knowledge — four parts: the chain from evidence to each decision item and
+where it leaps; an explanation through general knowledge, every item tagged `[배경지식]`, numbers only as hedged typical
+ranges and never as decision evidence; what the deliberation did not cover; how reliable each part is. It never changes
+the decision: it is appended as `■ 의장 해설 — <model> · 배경지식 포함(결정의 근거가 아니다)` (so the conversation copy,
+RA report, job ledger and `deliberate_result` carry it), sent as `delib {kind: commentary, text, model, by}` (stage
+`commentary`, after `explain`), and kept in the job ledger as `commentary` (`deliberate_result` full view). Module
+`delib_commentary.py`. Input: question, decision (without the plain explanation just added), each round's seat positions
+(one-liner, reads, concerns, `general` when present, last-round stance), dissent, evidence titles (caller evidence `[e:N]`
+and seat lookups — no bodies), fitted to the chosen model's window with the engine's post-turn arithmetic
+(`_text_turn_room`); a cut is reported as the card "의장 해설 입력 상한 초과".
+
+| var | default | meaning |
+|---|---|---|
+| `DELIB_COMMENTARY` | `auto` | `auto` = Claude when the web deliberation's requester gets web chat Claude (the chat's rule: Claude on, entitlements + user email, `CLAUDE_CHAT_FOR` all or `feat:chat-claude`; box default model, effort `high` when `CLAUDE_CHAT_EFFORTS` allows it, else the box default), else this deliberation's LLM. Entry points that do not know the requester's entitlements (MCP jobs, the risk app runner) always use the deliberation's LLM. `llm` = always the deliberation's LLM (nothing leaves the box). `off` = no step. Unknown values read as `llm`. Read per request. |
+
+A Claude failure falls back to the deliberation's LLM, refitted to its window (warning `commentary_claude_failed`); if
+that fails too the decision stays as it was (warning `commentary_skipped`). Not run when the chair failed or for the
+risk-review family (`risk-review` chair, panels the risk app starts — D-18). A resumed job whose report step was
+restored (`e:report_intent`) does not call it again. The test suite turns it off (root `conftest.py`).
 
 ### Usage roll-up (portal admin usage statistics)
 
@@ -998,7 +1021,7 @@ for `CHAT_LLM_*`. It goes through the official Anthropic SDK (`langchain-anthrop
 email, and `CLAUDE_CHAT_FOR` is `all` or the entitlements contain `feat:chat-claude`. Calls without entitlements (the
 portal's report builder, older callers) stay on the box's default path. Only the web chat turn moves — the ReAct agent,
 the in-turn tool planners and that turn's self-check. Thinking mode, deliberation, card review and the routine executor
-keep `_chat_llm_of`. The agent cache key carries the choice, so a Qwen-built agent is never reused for a Claude turn.
+keep `_chat_llm_of` — except the web deliberation's chair commentary (`DELIB_COMMENTARY`), which goes to Claude for the same people. The agent cache key carries the choice, so a Qwen-built agent is never reused for a Claude turn.
 **Picking a model and effort.** The portal reads `GET /claude-models` (the box lists — model ids with labels, efforts,
 defaults; no key or error fields) and shows a picker in the composer to people who get Claude. The chat request carries
 `claude_model` · `claude_effort`; a value outside the box lists is not guessed — the turn runs on the box default and the

@@ -579,7 +579,7 @@ def _wait_sim2(base: str, jid: str, stage: str, timeout_s: float = 120.0) -> dic
 
 def test_KILL_로_해석_설계_2단_한가운데서_죽어도_이으면_1단_좌석_전환_자산_현황을_다시_하지_않고_2단_안에서_잇는다(stack_ra):
     """다단 심의(HA-09 S4 — 설계 A6 S4) — 해석 설계 2단 3라운드의 좌석 호출이 붙잡힌 채 KILL. 다시 뜨면 재개 요약이 끊긴 단(sim-2)과 라운드를
-    싣고, 이으면 같은 잡이 2단 3라운드부터 돈다 — 가짜 LLM 이 받은 호출은 2단 3 · 4라운드 좌석과 2단 의장 · 요약 · 쉬운 설명뿐이고(1단 호출 0),
+    싣고, 이으면 같은 잡이 2단 3라운드부터 돈다 — 가짜 LLM 이 받은 호출은 2단 3 · 4라운드 좌석과 2단 의장 · 요약 · 쉬운 설명 · 의장 해설뿐이고(1단 호출 0),
     가짜 게이트웨이는 좌석 전환(발굴 · 역할 복원)과 사내 자산 현황 호출을 받지 않는다. 전사는 끊지 않은 실행의 칸을 단마다 좌석마다 한 번
     채우고 1단의 턴은 그대로다(단마다 라운드를 1부터 센다 — 앞 단의 턴을 라운드 번호로 빼지 않는다)."""
     stack = stack_ra
@@ -617,8 +617,11 @@ def test_KILL_로_해석_설계_2단_한가운데서_죽어도_이으면_1단_�
     done = _wait(base2, jid, timeout_s=180)
     assert done["status"] == "done" and len(done["attempts"]) == 1 and done["attempts"][0]["sk"] == "sim-2", done
     stats = stack.llm_stats()
-    assert stats["calls"] == 2 * len(seats2) + 3, f"이은 실행의 LLM 호출이 2단 3 · 4라운드 좌석 + 의장 · 요약 · 쉬운 설명이 아니다: {stats['calls']}"
+    # 의장 해설(DELIB_COMMENTARY — 띄운 서버는 기본 auto 이고 MCP 잡이라 이 심의의 LLM, HWAXPortal docs/delib-breadth W3)도 2단 것 하나다
+    assert stats["calls"] == 2 * len(seats2) + 4, \
+        f"이은 실행의 LLM 호출이 2단 3 · 4라운드 좌석 + 의장 · 요약 · 쉬운 설명 · 의장 해설이 아니다: {stats['calls']}"
     recent = list(zip(stats["systems"], stats["humans"]))[-stats["calls"]:]
+    assert sum("방금 끝난 심의를 주재한 의장" in sy for sy, _hu in recent) == 1, "의장 해설은 이은 단(2단)의 것 하나다 — 1단 해설을 다시 불렀다"
     who = lambda mark: sorted(re.search(r"당신은 '([^']+)' 전문가", sy).group(1) for sy, hu in recent  # noqa: E731
                               if "전문가입니다" in sy and mark in hu)
     assert who("수용(concede)") == sorted(seats2) and who("최종 입장(final_position") == sorted(seats2), "2단 3 · 4라운드 좌석이 아니다"
