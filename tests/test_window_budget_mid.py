@@ -78,8 +78,8 @@ _NOW = {
     16384: (2000, 2000, 1000, 600, 3500, 280, 0),
     32768: (2000, 2000, 1000, 600, 3500, 280, 0),
     128000: (25668, 17967, 7700, 3850, 3500, 280, 0),
-    200000: (64540, 45178, 19362, 14396, 18000, 1600, 31436),
-    262144: (116121, 81284, 34836, 23498, 18000, 2097, 40538),
+    200000: (70540, 49378, 21162, 14396, 12000, 1600, 25436),
+    262144: (122121, 85484, 36636, 23498, 12000, 2097, 34538),
     _BIG: (556640, 389648, 166992, 58155, 19385, 8388, 232330),
 }
 
@@ -104,7 +104,7 @@ def test_1백만_토큰_창은_구현_전_값_그대로다():
     assert [d._share_budget(r) for r in (1, 2, 3, 8)] == [19385, 38770, 58155, 58155]
 
 
-@pytest.mark.parametrize("tokens", (16384, 32768, 128000, 179000))
+@pytest.mark.parametrize("tokens", (16384, 32768, 128000, 172843))
 def test_128K_이하와_문턱_아래는_좁은_창_그대로다(tokens):
     _win(tokens)
     assert not d._wide() and not d._mid()
@@ -113,7 +113,7 @@ def test_128K_이하와_문턱_아래는_좁은_창_그대로다(tokens):
 
 
 def test_창이_커지면_지식카드_몫은_줄지_않는다():
-    """중간 창이 넓은 창 문턱(약 30만 토큰)에서 넓은 창으로 넘어갈 때 지식카드가 목표 몫(18,000자)에서 창 몫(약 4,800자)으로 꺼지지
+    """중간 창이 넓은 창 문턱(약 30만 토큰)에서 넓은 창으로 넘어갈 때 지식카드가 목표 몫(12,000자)에서 창 몫(약 4,800자)으로 꺼지지
     않는다 — 넓은 창도 목표 몫 아래로 내리지 않는다."""
     seen, prev = [], 0
     for t in range(16384, 2 * _BIG, 7919):
@@ -127,7 +127,7 @@ def test_창이_커지면_지식카드_몫은_줄지_않는다():
 
 
 # ── 회계 — 몫을 전부 채워도 좌석 발언 턴이 창 안에 든다 ─────────────────────────────────────────
-_SWEEP = (181000, 200000, 230000, 262144, 290000, 301000)
+_SWEEP = (172844, 181000, 200000, 230000, 262144, 290000, 301000)
 
 
 def _worst_chars():
@@ -171,8 +171,9 @@ def test_중간_창은_종전엔_최악이_창을_넘었다(tokens):
 
 
 def test_카드_열_장이_온전히_드는_몫이다():
-    """허브 절 본문 표본(dev 12-02)의 카드 한 줄 p90 1,558자 — 그 길이 열 장이 줄이지 않고 든다. 종전 3,500자는 장당 약 330자였다."""
-    hits = [{"title": f"카드{i}", "record_id": f"r{i:02d}", "snippet": "가" * 1500 + f" [카드끝{i}]"} for i in range(10)]
+    """허브 절 본문 표본(dev 12-02)의 카드 한 줄은 p75 825자 · p90 1,558자다 — 1,100자 남짓 줄 열 장이 줄이지 않고 든다(장당 몫 약
+    1,200자). 종전 3,500자는 장당 약 330자였다."""
+    hits = [{"title": f"카드{i}", "record_id": f"r{i:02d}", "snippet": "가" * 1100 + f" [카드끝{i}]"} for i in range(10)]
     lines, dropped, trimmed = d.fit_knowledge_lines(hits, d._KNOWLEDGE_TOPK)
     assert (len(lines), dropped, trimmed) == (10, 0, 0) and all(f"[카드끝{i}]" in lines[i] for i in range(10))
     _lines, _dropped, old_trimmed = d.fit_knowledge_lines(hits, d._KNOWLEDGE_BUDGET_FLOOR)
@@ -189,11 +190,11 @@ def test_명시한_지식카드_몫은_좁은_창에서_그_값이다(monkeypatc
 def test_명시한_지식카드_몫은_중간_창에서_그_값이고_회계에_든다(monkeypatch):
     _win(200000)
     base = d._pre_budget()
-    monkeypatch.setenv("DELIB_KNOWLEDGE_BUDGET", "12000")         # 캐시를 비우지 않는다 — 명시값이 바뀌면 다시 셈해야 한다
-    assert d._knowledge_budget() == 12000
+    monkeypatch.setenv("DELIB_KNOWLEDGE_BUDGET", "6000")          # 캐시를 비우지 않는다 — 명시값이 바뀌면 다시 셈해야 한다
+    assert d._knowledge_budget() == 6000
     assert d._pre_budget() == base + 6000, "명시값이 줄인 몫만큼 사전 컨텍스트가 돌아오지 않았다 — 낡은 셈을 꺼냈다"
-    monkeypatch.setenv("DELIB_KNOWLEDGE_BUDGET", "24000")
-    assert d._knowledge_budget() == 24000 and d._pre_budget() == base - 6000
+    monkeypatch.setenv("DELIB_KNOWLEDGE_BUDGET", "18000")
+    assert d._knowledge_budget() == 18000 and d._pre_budget() == base - 6000
 
 
 def test_명시한_지식카드_몫은_넓은_창에서_낮추기만_한다(monkeypatch):
@@ -297,7 +298,7 @@ def _kb(human):
 
 @pytest.mark.parametrize("tokens", _MID)
 def test_중간_창의_좌석은_카드_열_장을_온전히_받는다(monkeypatch, tokens):
-    r2 = _seat_prompts(monkeypatch, tokens, _hits(10, 1500))
+    r2 = _seat_prompts(monkeypatch, tokens, _hits(10, 1100))
     for _system, human in r2:
         assert [i for i in range(10) if f"[카드끝{i}]" in _kb(human)] == list(range(10)), "카드 열 장이 온전히 실리지 않았다"
 
