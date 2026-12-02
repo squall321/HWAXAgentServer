@@ -120,6 +120,7 @@ import offload as _offload   # 토큰 절감 2판 — 위임 · 절 초안 · �
 import publish_token as _publish_token   # RA 게시 확인 토큰을 턴 밖으로 나가는 글에서 가린다(확인 카드 — 사용자 결정 10-31 '내보내는 곳만 가린다')
 import onto_links as _onto   # 코어 어휘표 ontology 칸 — 챗 고정 몫 · 규칙 ⑧ · 입구 표지(HWAXPortal docs/ontology-first)
 import purposes as _purposes   # 게이트웨이 목적 묶음 표(/tools-map purposes) — 챗 목적 예산 · 좌석 · 위임 · 루틴 그림자(HWAXPortal docs/mcp-modernize M3)
+import chat_target as _chat_target     # 웹 챗 대화 대상 핀 — 이 턴의 안내 한 단락(HWAXPortal docs/request-1125 WD-10)
 import local_folder as _local_folder   # 웹 챗 「내 PC 폴더」 — 브라우저가 실행하는 local_* 도구 · 기다리는 호출 표(HWAXPortal docs/local-workspace)
 import anthropic_compat as _pc_llm   # PC 에이전트 GLM 길 — Anthropic Messages ⇄ OpenAI 번역 · 한도 · 관문 역할 pc(HWAXPortal docs/local-workspace §3.3)
 from langgraph.errors import GraphRecursionError
@@ -1487,6 +1488,9 @@ class ChatRequest(BaseModel):
     # 사람이 웹 챗에서 연 PC 폴더(HWAXPortal docs/local-workspace §2.2) — {name ≤200자, write}. 포털이 박스 스위치 · feat:local-folder · 세션 요청일 때만
     # 싣는다. 있으면 그 턴의 챗 에이전트에만 local_* 를 묶는다(_agent_stream → local_folder.TURN). 띵킹 · 심의 · 루틴은 읽지 않는다.
     local_folder: _local_folder.FolderReq | None = None
+    # 사람이 웹 챗에서 고정한 대화 대상(HWAXPortal docs/request-1125 WD-10 (가)) — 리스크 과제 · 전작 · ECAD 보드 판 · MCAD · 해석 모델 · 넷의 납작한
+    # 글 칸. 포털이 칸을 닫고 길이를 본다 — 여기서는 아는 칸만 한 줄로 접어(chat_target.clean) 일반 챗 턴의 안내에만 싣는다. 띵킹 · 심의 · 루틴은 읽지 않는다.
+    target: dict | None = None
 
 
 # 기능 권한 이름(사람용) — 포털 access.yaml 의 label 과 같다.
@@ -8101,6 +8105,8 @@ async def _agent_stream_turn(app: FastAPI, req: ChatRequest, box: dict | None = 
         # 흔들지 않게. 폴더 이름은 정리해서 싣는다(local_folder.clean_name).
         if _local_folder.TURN.get() is not None:
             turn_notes += _local_folder.note(_local_folder.TURN.get(), gateway_down=bool(_tool_err))
+        # 사람이 고정한 대화 대상(WD-10 (가)) — 도구 인자는 바꾸지 않고 이 턴의 안내에만. 핀이 없으면 빈 글이라 종전 프롬프트 그대로다.
+        turn_notes += _chat_target.note(getattr(req, "target", None))
         # 앱 지정이면 도구 이름 20~30개를 나열하지 않는다 — 프롬프트가 이름 목록으로 뒤덮이면
         # 모델이 무엇을 왜 쓰는지보다 목록 훑기에 예산을 쓴다. 앱 이름과 개수만 말하고,
         # 실제 강제는 바인딩 우선순위(pin)가 담당한다.
