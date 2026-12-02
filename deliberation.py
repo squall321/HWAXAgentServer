@@ -247,7 +247,7 @@ _SPEAK_SLACK = min(_env_int("TOOL_SCHEMA_BUDGET", 40000), _EVID_RESERVE)
 # 8,000자)이 1백만 토큰 창에서도 걸려 글자가 잘렸다(사용자 지침 2026-10-10 — GLM-5.2 창 1,048,576 토큰을 가정한다).
 # 직전 라운드 몫을 뺀 나머지 넷의 합에서 스키마 빈자리를 넘는 만큼은 사전 컨텍스트(_pre_budget)에서 뗀다 — 그래야
 # 몫을 전부 채워도 좌석 발언 턴이 창 안에 든다(tests/test_window_budget). 좌석 지식카드(_knowledge_budget)도 이 표의
-# 한 자리다.
+# 한 자리다. 20만 · 26만 토큰 창(넓은 창 아님)은 이 표를 쓰지 않고 지식카드만 목표 몫으로 키운다 — 그 셈은 _mid 가 적는다.
 _ROOM_SHARE = {
     "seat_ctx": 0.20,   # 직전 라운드(_seat_ctx) — 바닥 _SEAT_CTX_FLOOR
     "lookup": 0.08,     # 좌석이 직접 조회한 결과(_lookup_budget) — 바닥 3,500자
@@ -291,12 +291,66 @@ def _room(name: str, floor: int) -> int:
     return max(floor, int(_seat_room() * _ROOM_SHARE[name])) if _wide() else floor
 
 
+# 좌석 지식카드의 목표 몫(자) — 전문가 설정 top_k(허브 기본 10장 · dev 레지스트리 1,001명 가운데 977명은 6장)가 드는 양이다.
+# 카드 한 장 몫 1,200자 × 10장. 허브 절 본문 표본(dev 12-02 — 질의 열다섯의 FTS 히트 389건)으로 만든 카드 한 줄은 p50 539자 ·
+# p75 825자 · p90 1,558자다. 그 표본으로 열 장을 뽑아 담으면 온전한 카드가 3,500자에서 평균 2.3장, 12,000자에서 9.4장이고 18,000 ·
+# 19,385자에서도 9.4 ~ 9.5장이다 — 그 위로는 몇만 자짜리 절(물성 카드)의 앞부분만 길어진다(fit_knowledge_lines 의 같은 몫). 그래서
+# 18,000자가 아니라 12,000자다 — 카드를 키운 만큼 사전 컨텍스트(근거 · 챗 맥락)에서 떼므로(_mid) 근거도 생각의 폭이라 더 남긴다
+# (20만 창 근거 45,178 → 49,378자, HWAXPortal docs/delib-breadth W1 메인 세션 결정 12-02). 1백만 토큰 창의 몫(19,385자)보다 작아
+# 그 창은 그대로다(_knowledge_budget).
+_KNOWLEDGE_TOPK = 12000
+
+
+def _speak_slack_chars() -> int:
+    """발언 턴의 스키마 빈자리(_SPEAK_SLACK 토큰)를 글자로 — 덧붙는 몫은 여기까지 사전 컨텍스트 밖에서 든다."""
+    return int(_SPEAK_SLACK * _EVID_KO_CPT * _PRE_SAFETY)
+
+
+def _pre_avail(ctx: int | None = None) -> int:
+    """사전 컨텍스트가 덧붙는 몫을 떼기 **전에** 받는 자리(자) — 창에서 예비분(시스템·페르소나·스키마·출력)과 직전 라운드 몫을 빼고
+    최악 환산(_EVID_KO_CPT)과 안전 계수(_PRE_SAFETY)로 글자로 바꾼다. 좁은 창의 _pre_budget 은 이 값 그대로다(바닥 2,000자)."""
+    ctx = _ctx_tokens() if ctx is None else ctx
+    return int((ctx - int(_seat_ctx() / _EVID_KO_CPT) - _EVID_RESERVE) * _EVID_KO_CPT * _PRE_SAFETY)
+
+
+def _extra_parts(kn: int) -> dict:
+    """덧붙는 몫(직전 라운드 몫 밖의 여덟)이 지금 **실제로 주는** 값(자) — 회계는 이 값으로 센다. 지식카드는 kn 으로 받는다
+    (_mid 는 아직 정하지 않은 지식카드 몫을 목표 몫으로 셈한다 — _knowledge_budget 이 _mid 를 부르므로 여기서 부르면 돌고 돈다).
+    공용 조회 결과는 라운드가 쌓여 닿는 천장(_share_cap)이다."""
+    return {"lookup": _lookup_budget(), "share": _share_cap(), "tool": _tool_inject_caps()[1], "summary": _summary_max(),
+            "note": _human_note_max(), "knowledge": kn, "carry": _carry_max(), "role": _role_req_max()}
+
+
+def _mid() -> bool:
+    """20만 · 26만 토큰 창(cae00 GLM · 챗 Qwen)처럼 넓은 창은 아니지만 좌석 지식카드 목표 몫(_KNOWLEDGE_TOPK)을 줄 수 있는 창인가.
+
+    좁은 창은 덧붙는 몫(자기 조회 3,500 · 공용 조회 · 지정 도구 5,000 · 이어하기 요약 8,000 · 사람 의견 2,000 · 지식카드 3,500자)이
+    발언 턴의 스키마 빈자리(약 39,000자)에 들고 사전 컨텍스트(근거 + 챗 맥락)가 나머지 자리를 통째로 받는다 — 남는 자리는 없다.
+    그래서 지식카드를 키우면 그만큼 사전 컨텍스트에서 떼야 하고, 떼는 김에 좁은 창이 회계 밖에 두던 조항·후보안(17,600자)과 지정
+    좌석 역할(2,000자)까지 센다 — 넓은 창처럼 몫을 전부 채워도 좌석 발언 턴이 창 안에 들게(_room_extra · tests/test_window_budget_mid).
+    그러고도 사전 컨텍스트가 직전 라운드 바닥(48,000자) 이상 남는 창에서만 이 길을 탄다(172,844 토큰부터). 그보다 좁은 창(128K ·
+    dev 16K)은 종전 값 그대로다 — 원천 근거를 그 아래로 줄여 가며 카드를 키우지 않는다."""
+    if _wide():
+        return False
+    over = sum(_extra_parts(_KNOWLEDGE_TOPK).values()) - _speak_slack_chars()
+    return _pre_avail() - max(0, over) >= _SEAT_CTX_FLOOR
+
+
 def _room_extra() -> int:
-    """덧붙는 몫(직전 라운드 몫 밖의 넷) 가운데 발언 턴의 스키마 빈자리를 넘는 양(자) — 사전 컨텍스트에서 뗀다."""
-    if not _wide():
-        return 0
-    share = sum(v for k, v in _ROOM_SHARE.items() if k != "seat_ctx")
-    return max(0, int(_seat_room() * share) - int(_SPEAK_SLACK * _EVID_KO_CPT * _PRE_SAFETY))
+    """덧붙는 몫(직전 라운드 몫 밖의 여덟) 가운데 발언 턴의 스키마 빈자리를 넘는 양(자) — 사전 컨텍스트에서 뗀다.
+
+    넓은 창은 창 몫의 합으로 세고, 바닥이 창 몫보다 큰 자리(30만 토큰 언저리의 이어하기 요약·조항, 지식카드 목표 몫)는 그 차이를
+    더 뗀다 — 1백만 토큰 창은 모든 자리가 창 몫이라 더하는 것이 0 이다(종전 값 그대로). 중간 창(_mid)은 실제로 주는 값의 합으로
+    센다. 좁은 창은 0 이다(종전 그대로 — 조항·후보안과 지정 좌석 역할은 회계 밖, D-22)."""
+    slack = _speak_slack_chars()
+    if _wide():
+        room = _seat_room()
+        share = sum(v for k, v in _ROOM_SHARE.items() if k != "seat_ctx")
+        over = sum(max(0, v - int(room * _ROOM_SHARE[k])) for k, v in _extra_parts(_knowledge_budget()).items())
+        return max(0, int(room * share) - slack + over)
+    if _mid():
+        return max(0, sum(_extra_parts(_knowledge_budget()).values()) - slack)
+    return 0
 
 
 def _seat_ctx() -> int:
@@ -380,19 +434,22 @@ _KNOWLEDGE_BUDGET_FLOOR = 3500
 
 
 def _knowledge_budget() -> int:
-    """좌석 하나에 싣는 지식카드 발췌 합의 상한(자) — 좁은 창은 종전 3,500자, 넓은 창은 창에서 유도(1백만 토큰 창
-    약 19,000자 — 전문가 설정 top_k 10건이 다 든다). 명시값(DELIB_KNOWLEDGE_BUDGET)은 좁은 창에서는 그 값이고
-    넓은 창에서는 낮추기만 한다. 종전엔 1백만 토큰 창에서도 3,500자라 10건 중 뒤 몇 건이 말없이 빠졌다.
-    환경변수는 부를 때 읽는다(종전처럼 스트림이 돌 때의 값)."""
+    """좌석 하나에 싣는 지식카드 발췌 합의 상한(자) — 좁은 창(128K 이하)은 종전 3,500자, 중간 창(_mid — 20만 · 26만 토큰)은
+    목표 몫(_KNOWLEDGE_TOPK 12,000자 — 전문가 설정 top_k 10건이 든다), 넓은 창은 창에서 유도하되 목표 몫 아래로 내리지 않는다(1백만
+    토큰 창 19,385자 — 종전 그대로). 명시값(DELIB_KNOWLEDGE_BUDGET)은 넓은 창이 아니면 그 값이고 넓은 창에서는 낮추기만 한다 — 중간
+    창은 그 값을 회계(_room_extra)에 그대로 센다. 종전엔 1백만 토큰 창에서도 3,500자라 10건 중 뒤 몇 건이 말없이 빠졌고, 20만 토큰
+    창(cae00)은 12-02 까지 3,500자였다(HWAXPortal docs/delib-breadth W1). 환경변수는 부를 때 읽는다(종전처럼 스트림이 돌 때의 값)."""
     raw = os.environ.get("DELIB_KNOWLEDGE_BUDGET", "")
     try:
         forced = int(raw) if raw.strip() else None
     except ValueError:
         forced = None
-    got = _room("knowledge", _KNOWLEDGE_BUDGET_FLOOR)
-    if forced is None:
-        return got
-    return min(forced, got) if _wide() else forced
+    if _wide():
+        got = max(_KNOWLEDGE_TOPK, _room("knowledge", _KNOWLEDGE_BUDGET_FLOOR))
+        return got if forced is None else min(forced, got)
+    if forced is not None:
+        return forced
+    return _KNOWLEDGE_TOPK if _mid() else _KNOWLEDGE_BUDGET_FLOOR
 
 
 def _pre_budget() -> int:
@@ -408,14 +465,15 @@ def _pre_budget() -> int:
     # 좌석 예산은 내내 틀린 창 기준이다.
     # 창과 값은 한 칸에 한 덩이로 둔다 — 두 칸에 나눠 적으면 다른 창으로 셈하는 스레드(/health 의 외부 응답자 근거 몫)와 엇갈려
     # 한 창의 판정에 다른 창의 값을 읽었다(1백만 토큰 심의가 20만 토큰 몫으로, 또는 그 반대로).
+    # 지식카드 명시값(부를 때 읽는다 — _knowledge_budget)도 함께 적는다 — 중간 · 넓은 창은 그 값을 덧붙는 몫으로 세어 여기서 뗀다.
+    kb_raw = os.environ.get("DELIB_KNOWLEDGE_BUDGET", "")
     hit = _evid_cache.get("pre")
-    if hit is not None and hit[0] == ctx:
+    if hit is not None and hit[0] == ctx and hit[2] == kb_raw:
         return hit[1]
     # 안전 계수 — 이 계산은 구조상 **정확히 컨텍스트에 딱 맞게** 떨어진다(실측 128,000/128,000).
     # 여유 0 이면 토큰 추정 오차 한 번에 넘치고, 심의는 좌석이 동시에 죽는다. 조금 손해 본다.
-    avail = ctx - int(_seat_ctx() / _EVID_KO_CPT) - _EVID_RESERVE
-    n = max(2000, int(avail * _EVID_KO_CPT * _PRE_SAFETY) - _room_extra())
-    _evid_cache["pre"] = (ctx, n)
+    n = max(2000, _pre_avail(ctx) - _room_extra())
+    _evid_cache["pre"] = (ctx, n, kb_raw)
     return n
 
 
@@ -5030,17 +5088,26 @@ def _share_budget(rnd: int = 1) -> int:
     천장(_SHARE_BUDGET)은 **라운드에 비례해** 는다. 풀(gather_pool)은 라운드를 넘어 쌓이는데 몫이
     고정이라 라운드가 갈수록 빠지는 비율이 커졌다(S26U 피드백 1-13 — 6석이 라운드마다 3건씩 조회하는
     시험으로 재면 0.20 → 0.55 → 0.65).
-    ⚠ 컨텍스트 쪽 상한(_pre_budget 의 15%)은 그대로다. 창이 좁으면 1라운드부터 그 상한이 걸려 있어
+    ⚠ 컨텍스트 쪽 상한(사전 컨텍스트의 15% — _share_cap)은 그대로다. 창이 좁으면 1라운드부터 그 상한이 걸려 있어
     늘지 않는다(128K 에서 3,850자) — 거기서 더 주려면 이 상한의 근거부터 다시 재야 한다.
 
     넓은 창(_wide)은 몫을 창에서 유도한다(_ROOM_SHARE['share'] — 사전 컨텍스트에서 미리 떼어 둔 자리다). 라운드마다
     그 몫의 1/3 씩 늘어 3라운드에 몫을 다 쓴다. 종전엔 1백만 토큰 창에서도 1라운드 8,000자였다(사용자 지침 2026-10-10).
     명시한 DELIB_SHARE_BUDGET 은 라운드당 늘어나는 양을 낮추기만 한다."""
+    cap = _share_cap()
     if not _wide():
-        return min(_SHARE_BUDGET * max(1, rnd), max(600, int(_pre_budget() * 0.15)))
-    cap = _room("share", 0)
+        return min(_SHARE_BUDGET * max(1, rnd), cap)
     step = min(_SHARE_BUDGET, cap // 3) if _SHARE_BUDGET_SET else max(_SHARE_BUDGET, cap // 3)
     return min(cap, step * max(1, rnd))
+
+
+def _share_cap() -> int:
+    """공용 조회 결과 몫이 라운드가 쌓여 닿는 천장(자) — 좁은 창은 사전 컨텍스트의 15%, 넓은 창은 창에서 유도한 몫.
+    좁은 · 중간 창의 15% 는 덧붙는 몫을 떼기 **전의** 사전 컨텍스트(_pre_avail)로 잰다 — 중간 창(_mid)은 이 몫까지 세어
+    사전 컨텍스트에서 떼므로(_room_extra) 뗀 값으로 재면 돌고 돈다. 좁은 창은 떼는 것이 없어 종전 값 그대로다."""
+    if not _wide():
+        return max(600, int(_pre_avail() * 0.15))
+    return _room("share", 0)
 
 
 def _share_block(pool: list, key: str, budget: int, *,
@@ -5548,9 +5615,12 @@ async def _free_gather_one(g_agent, persona: dict, question: str, ctx: str, budg
     # 조회 지침 — 리스크 심사 좌석에만 있다(_rr_one 이 단다). 역할은 앞 280자만 실려 계약의 '필수 도구' 줄이 이
     # 단계에 닿지 않았다. 지침이 없는 좌석은 글이 한 글자도 바뀌지 않는다.
     _hint = str(persona.get("lookup_hint") or "")
-    # 역할 — 좁은 창은 종전대로 앞 280자(조회 턴은 스키마·결과로 이미 빠듯하다), 넓은 창은 이 턴 창의 1% 까지(1백만
-    # 토큰 창에서 약 8,400자 — 역할 문서 통째). 잘랐으면 그렇다고 적는다 — 종전엔 말없이 끊었다.
-    _role_cap = max(280, int(_free_ctx_tokens() * 0.01)) if _wide() else 280
+    # 역할 — 좁은 창(128K 이하)은 종전대로 앞 280자(조회 턴은 스키마·결과로 이미 빠듯하다), 중간 창(_mid — 20만 · 26만 토큰)과 넓은
+    # 창은 이 턴 창(_free_ctx_tokens)의 1% 까지 — 20만 토큰 창 1,600자 · 26만 2,097자 · 1백만 8,388자(종전 그대로). dev 레지스트리
+    # 1,001명의 역할은 가장 긴 것이 777자, 리스크 심사 좌석 계약을 붙인 역할도 1,463자라 20만 창부터는 통째로 간다(종전엔 넓은 창이
+    # 아니면 280자 — 레지스트리 역할의 98% 가 잘렸다, HWAXPortal docs/delib-breadth W1). 늘어난 몫은 이 턴 창이 남겨 둔 20%(출력 ·
+    # 재시도 여유) 안에 든다(tests/test_window_budget_mid). 잘랐으면 그렇다고 적는다.
+    _role_cap = max(280, int(_free_ctx_tokens() * 0.01)) if _wide() or _mid() else 280
     sysmsg = (f"당신은 '{persona['key']}' 전문가({_cut_mark(persona.get('role', ''), _role_cap)}). "
               + (f"[이 심의의 조회 지침] {_hint} " if _hint else "")
               + f"지금은 심의 발언 전의 데이터 조회 단계다. 필요한 조회를 도구로 직접 수행하라. "

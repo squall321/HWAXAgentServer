@@ -32,7 +32,9 @@ def _ctx(tokens):
 
 
 def _bound():
-    return max(600, int(d._pre_budget() * 0.15))
+    # 좁은 · 중간 창의 상한은 덧붙는 몫을 떼기 **전의** 사전 컨텍스트(_pre_avail)의 15% 다. 좁은 창은 떼는 것이 없어 _pre_budget 과
+    # 같고(종전 그대로), 중간 창(20만 · 26만 토큰)은 이 몫까지 세어 사전 컨텍스트에서 뗀다(HWAXPortal docs/delib-breadth W1).
+    return max(600, int((d._pre_budget() if d._wide() else d._pre_avail()) * 0.15))
 
 
 # ── 예산 ─────────────────────────────────────────────────────────────────────

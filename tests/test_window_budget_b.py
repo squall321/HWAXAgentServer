@@ -492,9 +492,9 @@ def _kn_block(seat):
     return seat.split("[당신의 지식카드에서", 1)[1].split("\n", 1)[1].split("\n\n[", 1)[0]
 
 
-@pytest.mark.parametrize("tokens", _SMALL)
+@pytest.mark.parametrize("tokens", (16384, 128000))
 def test_좁은_창의_좌석_지식카드는_종전대로_3500자다(monkeypatch, tokens):
-    """예산은 종전 3,500자 그대로다. 담는 방식만 같은 몫이다 — 절 전문이 된 625자 줄 10장을 349자 몫으로 줄여
+    """예산은 종전 3,500자 그대로다(20만 토큰 창은 12-02 부터 목표 몫 12,000자 — tests/test_window_budget_mid). 담는 방식만 같은 몫이다 — 절 전문이 된 625자 줄 10장을 349자 몫으로 줄여
     전부 싣는다(종전엔 앞 5장만 온전히 싣고 뒤 5장을 뺐다 — GA-3)."""
     _events, seat = _kn_run(monkeypatch, tokens)
     blk = _kn_block(seat)
