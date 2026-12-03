@@ -4461,7 +4461,11 @@ _CONFIRM_JOB_TOOLS = (
     "extract_surface_to_cad",
     # 포털 절차의 실행 시작(게이트웨이 로컬 도구 — HWAXPortal docs/procedures W-116). 그 사람 이름으로 도구 연쇄를 돌린다. 계획 모드가 기본이지만
     # 이름으로 선다 — 인자로 가르면 모드를 못 읽은 호출이 새고, 계획 실행도 실행 원장에 쓴다. 챗 턴 밖에서는 아예 보내지 않는다(_PROCEDURE_START · G2c).
-    "procedure_run_start")
+    "procedure_run_start",
+    # 자동 파이프라인 계약의 해석 내기(HWAXPortal docs/auto-pipeline — StepForge · DynaForge · 열충격이 같은 이름, 게이트웨이는 접두 꼴로 낸다). 클러스터
+    # 해석을 몇 시간 잡는다. 포털 자동 파이프라인은 서비스 신원으로 챗 턴 밖에서 불러 이 관문이 서지 않는다 — 웹 챗에서 사람이 부를 때만이다(12-03,
+    # DynaForge 공통 계약 R2 의 쓰기 표지 · HE팀 운영자 writes 에 들어간 뒤 — 운영자 쓰기는 주문 말로 통과해 잡의 엄한 규칙이 따로 필요했다).
+    "auto_submit")
 # 절차 실행 시작 — 사람의 확인 카드가 서지 않는 곳(챗 턴 밖)에서는 보내지 않는다(capped 의 G2c). 이름 규칙은 위와 같다(_named).
 _PROCEDURE_START = ("procedure_run_start",)
 # 늘 카드인 바닥 목록 — Report Archive 보고서 쓰기(HWAXPortal docs/request-1125 WD-07). 운영자 정의(he-team.json 의 RA 운영자 confirm — 포털

@@ -89,7 +89,7 @@ _FLOOR = ("run_job", "run_checklist", "run_analysis", "run_compare", "run_curvat
           "submit_job", "slurm_submit_job", "smarttwin_submit", "submit_lsdyna_job", "fullangle_drop_simulation",
           "single_drop_simulation", "job_rerun", "catalog_run", "recipe_run", "run_recipe", "run_operation",
           "remesh_parts", "export_step", "build_cavity", "intake", "deliberate_start", "deliberate_continue", "risk_start_job",
-          "extract_surface_to_cad", "procedure_run_start")
+          "extract_surface_to_cad", "procedure_run_start", "auto_submit")
 # StepForge 도구 → 앱 — 작업량 묻기는 앱이 heax-step_forge 이거나 접두가 heaxstep_forge_ 인 run_job 에만 선다(설계 6절 (가))
 _SF_MAP = {n: "heax-step_forge" for n in ("run_job", "heaxstep_forge_run_job", "estimate_cost", "heaxstep_forge_estimate_cost",
                                             "list_projects", "heaxstep_forge_job_status")}

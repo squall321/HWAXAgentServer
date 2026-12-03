@@ -245,7 +245,7 @@ def test_A9_목록_파일이_없으면_바닥_목록만_돈다(turn_ctx, monkeyp
     assert _run(_gw("insert_block", reached), {"doc_id": "D1"}) == "gateway called insert_block", "운영자 정의가 없으면 쓰기 목록도 없다"
     assert [c["kind"] for c in ctx.pending] == ["job", "job", "job"]
     lists = a._confirm_health()["lists"]
-    assert lists["loaded"] is False and lists["error"] == "없음" and lists["jobs"] == len(a._CONFIRM_JOB_TOOLS) == 26
+    assert lists["loaded"] is False and lists["error"] == "없음" and lists["jobs"] == len(a._CONFIRM_JOB_TOOLS) == 27
     assert (lists["writes"], lists["confirm"]) == (0, 0)
 
 
@@ -885,7 +885,7 @@ def test_health_에_confirm_gate_가_실린다(gate, monkeypatch, tmp_path):
     # overlay — 박스 덧씌우기(포털 docs/he-team-overlay)가 없는 꼴: 지문은 운영자 정의의 지문이다
     no_ov = {"state": "none", "error": None, "changed": [], "added": [], "removed": [], "missing": [],
              "fingerprint": a._json_fp(json.loads(gate.read_text(encoding="utf-8")))}
-    assert h == {"on": True, "lists": {"loaded": True, "error": None, "jobs": 26, "writes": len(a._confirm_lists()["writes"]),
+    assert h == {"on": True, "lists": {"loaded": True, "error": None, "jobs": 27, "writes": len(a._confirm_lists()["writes"]),
                                        "confirm": len(a._confirm_lists()["confirm"]), "overlay": no_ov},
                  "pending": 1, "counts": {"cards": 1, "held_calls": 1, "approved": 0, "executed": 0, "declined": 0,
                                           "unknown_reply": 0, "ordered": 0}}
@@ -1109,6 +1109,15 @@ def test_rv2_StepForge_의_다섯째_잡_넣기도_바닥_목록이다(turn_ctx,
     reached = []
     assert a._confirm_class(name) == ("job", "extract_surface_to_cad")
     assert _held(_run(_gw(name, reached), {"project_id": "P1", "deck": "board.k"})) and reached == [] and ctx.pending[0]["kind"] == "job"
+
+
+@pytest.mark.parametrize("name", ["auto_submit", "heaxkooremapper_mcp_auto_submit", "heaxstep_forge_auto_submit", "heaxthermal_shock_mcp_auto_submit"])
+def test_자동_파이프라인_해석_내기도_바닥_목록이다(turn_ctx, name):
+    """auto_submit 은 클러스터 해석을 낸다 — 운영자 writes(주문 말로 통과)만으로는 「돌려줘」 한마디에 나간다. 잡의 엄한 규칙으로 선다(12-03)."""
+    ctx = turn_ctx("이 과제 바뀐 덱 자동 파이프라인으로 확인해줘")
+    reached = []
+    assert a._confirm_class(name) == ("job", "auto_submit")
+    assert _held(_run(_gw(name, reached), {"subject": {"project": "P1"}, "profile": "drop"})) and reached == [] and ctx.pending[0]["kind"] == "job"
 
 
 @pytest.mark.parametrize("msg", ["{cid} 이게 무슨 잡이야?", "{cid} 대신 graph 만 돌려줘", ".", "~", "!", "어...", "확인", "{cid} 는 나중에 생각해볼게",
