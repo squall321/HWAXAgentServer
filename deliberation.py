@@ -5235,6 +5235,11 @@ _AREA_HINT: dict = {
     "result":   "결과 분석 에너지 피크 분포 후처리 판정 d3plot 이력 곡선",
     "mesh":     "메시 mesh 요소 절점 전처리 K파일 덱 모델 구성",
     "cad":      "형상 CAD STEP 어셈블리 파트 치수 간극 조립 기구 mech 구조",
+    # 회로 · 시험 규격 — 게이트웨이가 12-04 에 새로 가른 영역(HWAXPortal docs/token-saving TS-22). ODB 허브 · 개발실 체크리스트는 cad 에서
+    # ecad 로, TestScope 는 미분류에서 test 로 옮겨 왔다 — 줄이 없으면 그 도구들이 역할 점수 0 이 된다(위 quality 와 같은 일)
+    "ecad":     "회로 PCB 보드 board ODB 넷 net 레이어 layer 적층 stackup 동박 copper 비아 via 부품 실장 "
+                "체크리스트 ECAD 휨 curvature 간극 clearance",
+    "test":     "시험 규격 시험항목 시험조건 신뢰성 reliability 장비 설비 교정 calibration 규격서 spec 표준 시험방법",
     "voc":      "VOC 고객 불만 클레임 시장 리뷰 품질 이슈 필드",
     # 사내 PLM 문제점(불량) 이력. 게이트웨이 분류표(tool_areas.json)에 이 영역이 생겼는데 여기 줄이 없어,
     # 그 도구들은 역할 점수가 0 이었고 '품질' 이 voc 줄에만 있어 품질 전문가가 VOC 도구만 받았다.
