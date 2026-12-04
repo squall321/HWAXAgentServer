@@ -85,16 +85,13 @@ def _born(job: dict) -> float | None:
 
 
 def fold(heads, p: dict) -> dict:
-    """잡의 머리(목록 색인 · 메모리의 잡)들 → 기간의 답. 읽는 칸은 색인에 있는 것뿐이다. 심의가 아닌 잡(위임 — delib_jobs.TASK_KINDS)은 같은 원장에
-    남지만 세지 않는다(12-04 반대 검토 — 'MCP 심의' 수 · 사람별 심의 줄을 부풀렸다)."""
-    from delib_jobs import is_task  # noqa: PLC0415 — view 와 같다(늦은 import)
+    """잡의 머리(목록 색인 · 메모리의 잡)들 → 기간의 답. 읽는 칸은 색인에 있는 것뿐이다. 이 함수는 표준 라이브러리만 쓴다(포털 시험이 이 파일만 따로
+    읽어 계약을 맞댄다) — 심의가 아닌 잡을 거르는 일은 view 가 한다."""
     ex = set(p["exclude"])
     jobs: dict[tuple, dict] = {}
     actors: dict[tuple, dict] = {}
     anon: dict[str, int] = {}
     for j in heads:
-        if is_task(j):
-            continue
         born = _born(j)
         if born is None:
             continue
@@ -138,7 +135,8 @@ def view(raw: dict, today: str | None = None) -> dict:
     import delib_jobs  # noqa: PLC0415 — /health · /insights/cards 와 같다(심의 MCP 가 비활성이어도 답한다)
     import usage_tokens  # noqa: PLC0415
     p = params(raw, today)
-    heads = delib_jobs.usage_heads(since_ts(p))
+    # 심의가 아닌 잡(위임 — delib_jobs.TASK_KINDS)은 같은 원장에 남지만 세지 않는다(12-04 반대 검토 — 'MCP 심의' 수 · 사람별 심의 줄을 부풀렸다)
+    heads = [h for h in delib_jobs.usage_heads(since_ts(p)) if not delib_jobs.is_task(h)]
     llm, llm_since = usage_tokens.rows(p["since"], p["until"], p["exclude"])
     # 토큰 셈을 sqlite 에 더하지 못한 몫이 기간 안에 있으면(디스크 · 권한 · 잠김) 덜 센 답이다 — complete=false 면 포털이 접어 두지 않고 다시 묻는다
     # (12-04 반대 검토 — 모자란 토큰으로 날을 닫았고, 그 사이 재기동하면 메모리 몫은 사라진다).
