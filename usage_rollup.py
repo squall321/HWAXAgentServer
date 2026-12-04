@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote
 
@@ -27,6 +28,7 @@ NOTE = ("잡 원장에 남는 심의(MCP 로 맡긴 잡 · 심의 묶음)만 센
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _KIND_OK = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _STATUS_OK = re.compile(r"[a-z_]{1,24}")
+_ID_STAMP = re.compile(r"-(\d{8}-\d{6})-[0-9a-f]{6}$")        # delib_jobs 가 잡 id 에 박는 만든 때(<종류>-YYYYmmdd-HHMMSS-<6자>)
 
 
 def _day_of(v, what: str) -> date:
@@ -63,19 +65,36 @@ def _num(v) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
 
 
+def _id_ts(job: dict) -> float | None:
+    """잡 id 에 박힌 만든 때 → epoch 초. delib_jobs 가 time.strftime(서버의 지역 시각)으로 찍으니 같은 프로세스의 mktime 으로 되읽는다. 꼴이 아니면 None."""
+    m = _ID_STAMP.search(str(job.get("id") or ""))
+    if not m:
+        return None
+    try:
+        return time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def _born(job: dict) -> float | None:
-    """잡이 줄을 서거나 돌기 시작한 때 — 둘 다 있으면 이른 쪽. 둘 다 없으면(옛 기록) 마지막으로 고친 때."""
-    seen = [t for t in (_num(job.get("queued_at")), _num(job.get("started_at"))) if t is not None]
+    """잡이 처음 줄을 서거나 돌기 시작한 때 — 줄 선 때 · 시작한 때 · 잡 id 에 박힌 만든 때 가운데 이른 쪽. 셋 다 없으면(옛 기록) 마지막으로 고친 때.
+    id 를 함께 보는 까닭(12-04 반대 검토) — 제자리 이어하기(delib_jobs._reopen)와 재기동 뒤 다시 선 잡은 started_at 을 다시 찍고(_launch) 곧바로 돈
+    잡은 queued_at 이 없어, 이어 돈 날로 옮겨 갔다. 포털은 사흘째에 날을 닫으므로 한 잡이 끊긴 날과 이어 돈 날에 두 번 들었다. id 는 이어 돌아도 같다."""
+    seen = [t for t in (_num(job.get("queued_at")), _num(job.get("started_at")), _id_ts(job)) if t is not None]
     return min(seen) if seen else _num(job.get("updated_at")) or _num(job.get("finished_at"))
 
 
 def fold(heads, p: dict) -> dict:
-    """잡의 머리(목록 색인 · 메모리의 잡)들 → 기간의 답. 읽는 칸은 색인에 있는 것뿐이다."""
+    """잡의 머리(목록 색인 · 메모리의 잡)들 → 기간의 답. 읽는 칸은 색인에 있는 것뿐이다. 심의가 아닌 잡(위임 — delib_jobs.TASK_KINDS)은 같은 원장에
+    남지만 세지 않는다(12-04 반대 검토 — 'MCP 심의' 수 · 사람별 심의 줄을 부풀렸다)."""
+    from delib_jobs import is_task  # noqa: PLC0415 — view 와 같다(늦은 import)
     ex = set(p["exclude"])
     jobs: dict[tuple, dict] = {}
     actors: dict[tuple, dict] = {}
     anon: dict[str, int] = {}
     for j in heads:
+        if is_task(j):
+            continue
         born = _born(j)
         if born is None:
             continue
@@ -121,5 +140,8 @@ def view(raw: dict, today: str | None = None) -> dict:
     p = params(raw, today)
     heads = delib_jobs.usage_heads(since_ts(p))
     llm, llm_since = usage_tokens.rows(p["since"], p["until"], p["exclude"])
+    # 토큰 셈을 sqlite 에 더하지 못한 몫이 기간 안에 있으면(디스크 · 권한 · 잠김) 덜 센 답이다 — complete=false 면 포털이 접어 두지 않고 다시 묻는다
+    # (12-04 반대 검토 — 모자란 토큰으로 날을 닫았고, 그 사이 재기동하면 메모리 몫은 사라진다).
+    behind = usage_tokens.pending(p["since"], p["until"])
     return {**fold(heads, p), "ledger": {"first_day": delib_jobs.usage_first_day(), "scanned": len(heads)},
-            "llm": llm, "llm_since": llm_since}
+            "llm": llm, "llm_since": llm_since, "complete": not behind, **({"llm_pending": behind} if behind else {})}

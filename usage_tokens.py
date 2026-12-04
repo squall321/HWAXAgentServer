@@ -202,6 +202,12 @@ def flush(now: float | None = None) -> int:
             return 0
 
 
+def pending(since: str, until: str) -> int:
+    """기간(KST 날, 양끝 포함) 안에서 아직 sqlite 에 더하지 못한 메모리의 줄 수 — rows() 가 먼저 더해 본 뒤에도 남았으면 쓰기가 실패한 몫이다."""
+    with _LOCK:
+        return sum(1 for k in _ACC if since <= k[0] <= until)
+
+
 def rows(since: str, until: str, exclude: list[str] | None = None) -> tuple[list[dict], str | None]:
     """기간(KST 날, 양끝 포함)의 줄과 적기 시작한 날 — 먼저 메모리의 셈을 더한다. 뺄 계정은 사람 칸으로 뺀다."""
     flush()

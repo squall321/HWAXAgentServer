@@ -183,3 +183,46 @@ def test_창구는_틀린_물음을_422_로_답한다(ledger, monkeypatch):
     assert c.post("/usage-rollup", json=[1], headers=AUTH).status_code == 422
     r = c.post("/usage-rollup", json={"since": "2026-11-01", "until": "2026-11-02", "extra": 1}, headers=AUTH)
     assert r.status_code == 422 and "extra" in r.text, "모르는 칸은 조용히 버리지 않는다"
+
+
+# ── 12-04 반대 검토 — 위임 잡 · 이어 돈 잡 · 더하지 못한 토큰 ──────────────────────────────────────────────────────────────
+def _stamped(day: int, h: int = 12) -> str:
+    """delib_jobs 가 짓는 꼴의 잡 id — 만든 때를 서버의 지역 시각으로 박는다(시험 박스의 시간대와 상관없이 같은 순간)."""
+    import time
+    return f"default-{time.strftime('%Y%m%d-%H%M%S', time.localtime(_kst(day, h)))}-abc123"
+
+
+def test_위임_잡은_같은_원장에_있어도_심의로_세지_않는다(ledger):
+    _put("d1", started=_kst(3), finished=_kst(3, 13))
+    _put("t1", job=None, kind="delegate", started=_kst(3), finished=_kst(3, 13), status="error")
+    v = _view()
+    assert set(_jobs(v)) == {("2026-11-03", "default", "done", "glm")}
+    assert [(r["day"], r["n"]) for r in v["actors"]] == [("2026-11-03", 1)], "위임 잡의 주인은 그날 심의한 사람이 아니다"
+
+
+def test_제자리로_이어_돈_잡은_처음_만든_날에_한_번만_든다(ledger):
+    jid = _stamped(1)
+    # 11-01 에 줄 없이 곧바로 돌다 끊겼고 11-06 에 이어 돌았다 — _launch 가 started_at 을 다시 찍었고 queued_at 은 없다
+    _put(jid, started=_kst(6, 9), finished=_kst(6, 10), attempts=[{"cut_at": _kst(1, 13), "resumed_at": _kst(6, 9)}])
+    assert set(_jobs(_view())) == {("2026-11-01", "default", "done", "glm")}
+    assert set(_jobs(ur.view({"since": "2026-11-05", "until": "2026-11-07"}))) == set(), "이어 돈 날에는 들지 않는다"
+
+
+def test_id_에_때가_없거나_꼴이_다르면_종전대로_줄_선_때와_시작한_때로_본다(ledger):
+    _put("plain", started=_kst(4), finished=_kst(4, 13))
+    _put("default-2026xx01-120000-abc123", started=_kst(5), finished=_kst(5, 13))
+    assert set(_jobs(_view())) == {("2026-11-04", "default", "done", "glm"), ("2026-11-05", "default", "done", "glm")}
+
+
+def test_토큰을_더하지_못한_몫이_기간에_있으면_덜_센_답이라고_말한다(ledger, monkeypatch, tmp_path):
+    import usage_tokens as ut
+    monkeypatch.setattr(ut, "STORE_DIR", tmp_path / "usage")
+    monkeypatch.setattr(ut, "_ensure_thread", lambda: None)
+    monkeypatch.setattr(ut, "flush", lambda now=None: 0)            # 쓰기가 실패해 메모리에 남았다(디스크 · 권한 · 잠김)
+    monkeypatch.setattr(ut, "_ACC", {("2026-11-03", ME, "chat", "glm-5"): [1, 0, 5000, 100, 0]})
+    v = _view()
+    assert v["complete"] is False and v["llm_pending"] == 1
+    assert ur.view({"since": "2026-11-05", "until": "2026-11-07"})["complete"] is True, "기간 밖의 몫은 이 답을 덜 세게 하지 않는다"
+    monkeypatch.setattr(ut, "_ACC", {})
+    v = _view()
+    assert v["complete"] is True and "llm_pending" not in v
