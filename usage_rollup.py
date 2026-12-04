@@ -18,6 +18,9 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote
 
 CONTRACT = 1
+# 셈 규칙의 판 — 같은 원장에서 다른 수가 나오게 바뀌면 올린다. 포털은 이 판을 처음 보면 접어 둔 날을 모두 한 번 다시 접는다(닫힌 날은 원래 다시 접지
+# 않는다). 2 — 위임 잡을 빼고 이어 돈 잡을 만든 날에 한 번만 센다(12-04, HWAXPortal docs/ops-dashboard OD-60).
+RULE = 2
 KST = timezone(timedelta(hours=9))
 MAX_RANGE_DAYS = 400            # 포털 이용 통계의 가장 긴 기간(HWAXPortal backend/app/usage_stats.py MAX_DAYS)
 DEFAULT_RANGE_DAYS = 3          # 비우면 오늘까지 사흘 — 포털이 날마다 다시 접는 창
@@ -142,4 +145,4 @@ def view(raw: dict, today: str | None = None) -> dict:
     # (12-04 반대 검토 — 모자란 토큰으로 날을 닫았고, 그 사이 재기동하면 메모리 몫은 사라진다).
     behind = usage_tokens.pending(p["since"], p["until"])
     return {**fold(heads, p), "ledger": {"first_day": delib_jobs.usage_first_day(), "scanned": len(heads)},
-            "llm": llm, "llm_since": llm_since, "complete": not behind, **({"llm_pending": behind} if behind else {})}
+            "llm": llm, "llm_since": llm_since, "complete": not behind, "rule": RULE, **({"llm_pending": behind} if behind else {})}

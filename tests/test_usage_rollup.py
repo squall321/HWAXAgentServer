@@ -226,3 +226,9 @@ def test_토큰을_더하지_못한_몫이_기간에_있으면_덜_센_답이라
     monkeypatch.setattr(ut, "_ACC", {})
     v = _view()
     assert v["complete"] is True and "llm_pending" not in v
+
+
+def test_답은_셈_규칙의_판을_싣는다(ledger):
+    """포털이 이 판을 처음 보면 접어 둔 날을 한 번 다시 접는다 — 위임 잡 · 이어 돈 잡을 센 닫힌 날을 바로잡는다."""
+    assert _view()["rule"] == ur.RULE >= 2
+
