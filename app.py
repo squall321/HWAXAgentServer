@@ -2793,7 +2793,7 @@ def _cap_tool(tool, result_max=None, arg_defaults=None, chat=False):
 
     async def capped(*a, _hwax_rc: RunnableConfig = _NO_RC, **kw):
         # 걸음 차례(HWAXPortal docs/request-1030/design-integration.md 2절) — G 는 부르기 전에 막으면 글을 돌려주고,
-        # R 은 성공한 호출에만 돈다. G1 invoke_tool 안쪽 거부 → G2 외부 응답자 · 반출 동의 거부 → G2b 챗 턴 밖 REST 다리 쓰기 거부 →
+        # R 은 성공한 호출에만 돈다. G1 invoke_tool 안쪽 거부 → G1b 끈 소스(웹 · 학술)의 안쪽 이름 → G2 외부 응답자 · 반출 동의 거부 → G2b 챗 턴 밖 REST 다리 쓰기 거부 →
         # G2c 챗 턴 밖 절차 실행 시작 거부 → G3 유령 ID → G4 다른 허브 id → G5 확인 카드 → G6 챗 인자 기본값 → C 호출 → R1 ~ R8.
         # ── G1 외부 응답자 과제 도구는 invoke_tool 로도 부르지 않는다(_AGENT_DENY_TOOLS — 목록에서 뺀 것을 이름으로 우회하지 못하게).
         # 게이트웨이는 별칭(<앱키>_<도구>)으로도 부르게 하므로 그 꼴도 막는다. 게이트웨이에 닿기 전에 여기서 끝낸다.
@@ -2825,6 +2825,20 @@ def _cap_tool(tool, result_max=None, arg_defaults=None, chat=False):
                         msg = (f"{_TOOL_FAIL_MARK} 도구 {_inner[:80]} 호출 실패: 외부 응답자 과제 도구는 사용자의 Claude Code "
                                "워크플로만 쓴다 — 이 대화의 에이전트는 부를 수 없다. 인자 문제가 아니다 — 다시 부르지 마라")
                     return _refuse(tool, msg)
+            # ── G1b 이 턴에 끈 소스(웹 · 학술)의 도구는 invoke_tool 의 안쪽 이름으로도 부르지 않는다 — 사내 질의가 사외로 나가는 길이라 묶기에서 뺀 것을
+            # 이름으로 비켜 가지 못하게(gate_sources). 챗 턴 밖은 None 이라 지난다.
+            _off = _turn_sources_off.get()
+            if _off:
+                for _args in (kw, *(x for x in a if isinstance(x, dict))):
+                    _inner = _args.get("name") if isinstance(_args, dict) else None
+                    _src = _source_of(_inner) if isinstance(_inner, str) else ""
+                    if _src and _src in _off:
+                        _what = "웹 검색" if _src == "web" else "학술 검색"
+                        print(f"[gate] invoke_tool({_inner[:80]}) 차단 — 이 대화에서 {_what}({_src}) 소스가 꺼져 있다")
+                        msg = (f"{_TOOL_FAIL_MARK} 도구 {_inner[:80]} 호출 실패: 사용자가 이 대화에서 {_what}을 꺼 두었다 — 사외로 나가는 "
+                               "조회는 하지 않는다. 사내 자료로 답하거나, 필요하면 사용자에게 소스를 켜 달라고 말하라. 인자 문제가 아니다 — "
+                               "다른 이름으로 다시 부르지 마라")
+                        return _refuse(tool, msg)
         # ── G2 외부 응답자 심의는 사람의 클라이언트에서만 연다(X-D6) — 심의 시작·이어하기에 외부 선택(advanced.llm=external)이나 반출 동의
         # 칸(consent_external)을 실은 호출은 보내지 않는다. 직접 묶인 그 도구로도, invoke_tool 의 안쪽 이름으로도 같다.
         _via_inv = getattr(tool, "name", "") == "invoke_tool"
@@ -3304,14 +3318,30 @@ _SOURCE_TOOLS = {"scholar": {"search_scholar"}, "web": {"search_web"}}
 _ALL_SOURCE_TOOLS = {n for v in _SOURCE_TOOLS.values() for n in v}
 
 
+def _source_of(name) -> str:
+    """도구 이름 → 사외로 나가는 소스 키(scholar · web — 아니면 빈 값). 노출 이름만 보지 않는다(12-04 — HWAXPortal docs/ontology-first OF-22 의
+    남은 것): 겹침 접두 꼴(heaxweb_research_mcp_search_web)과 invoke_tool 이 받는 별칭(<백엔드 키>_<도구>)도 그 소스다. 게이트웨이의 두 꼴 모두
+    '<접두>_<원래 이름>' 이라 '_<도구>' 로 끝나는지로 가른다(지도를 묻지 않는다 — 지도가 빈 때도 같다). 울타리라 틀릴 거면 막는 쪽으로 틀린다."""
+    n = str(name or "").strip()          # 게이트웨이가 invoke_tool 의 name 을 strip() 해서 찾는다(_hub_of 와 같은 까닭)
+    for key, names in _SOURCE_TOOLS.items():
+        for t in names:
+            if n == t or n.endswith("_" + t):
+                return key
+    return ""
+
+
 def gate_sources(tools: list, sources: list[str] | None) -> list:
-    """켜지 않은 소스의 도구를 목록에서 뺀다. sources 가 None 이면 종전대로 전부 통과."""
+    """켜지 않은 소스의 도구를 목록에서 뺀다. sources 가 None 이면 종전대로 전부 통과. 접두 꼴도 같은 소스로 본다(_source_of)."""
     if sources is None:
         return tools
-    allow = {n for k in sources if k in _SOURCE_TOOLS for n in _SOURCE_TOOLS[k]}
-    return [t for t in tools
-            if getattr(t, "name", "") not in _ALL_SOURCE_TOOLS
-            or getattr(t, "name", "") in allow]
+    on = set(sources)
+    return [t for t in tools if (s := _source_of(getattr(t, "name", ""))) == "" or s in on]
+
+
+# 이 챗 턴에서 끈 소스(scholar · web) — 묶지 않은 소스 도구를 invoke_tool 의 안쪽 이름으로 부르는 길을 막는다(G1b). 묶기만 걸러서는 search_tools 가
+# 찾아 준 search_web 을 invoke_tool 로 그 턴에 부를 수 있었다 — 위 주석의 '도구가 존재하지 않는 것' 이 깨진다(12-04). 챗 턴 밖(심의 · 띵킹 · 시험의
+# 직접 호출)은 None 이라 지난다 — 심의 좌석은 invoke_tool 을 받지 않고 묶기에서 원래 이름으로 거른다(deliberation OF-22).
+_turn_sources_off: contextvars.ContextVar = contextvars.ContextVar("turn_sources_off", default=None)
 
 
 def _tool_schema_cost(t) -> int:
@@ -7947,6 +7977,8 @@ async def _agent_stream_turn(app: FastAPI, req: ChatRequest, box: dict | None = 
     # ── 10-30 턴 상태 자리 — 재촉 → 이어하기가 req.message 를 바꾸기 전에 건다(HA-30 · HA-28 · HA-29 · HA-27, design-integration 3절)
     _turn_hub_ids.set({} if _XHUB_GATE else None)          # HA-30 — 턴마다 새로(앞 턴에 배운 것은 남지 않는다)
     _turn_status_wait.set(_status_wait_mod.new_turn() if _status_wait_mod.on() else None)       # HA-28
+    _turn_sources_off.set(frozenset(_SOURCE_TOOLS) - set(req.search_sources)
+                          if req.search_sources is not None else None)     # G1b — 묶지 않은 소스를 invoke_tool 로 비켜 가지 못하게
     _turn_confirm.set(_confirm_ctx(req) if CHAT_CONFIRM_GATE else None)   # HA-29 — 주문 판정은 원문을 본다 · 앞 카드의 승인 · 거절도 여기서 가린다
     _turn_sc_raw.set(_sc_raw_box() if box is not None else None)       # HA-27 — 자기검증 감싸개가 준 턴만(원문 그릇)
     _ui_turn = _ui.Turn() if _ui_host(req) else None                    # HA-20 — 패널을 그리는 화면의 턴만(패널 사건 그릇)
