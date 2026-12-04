@@ -46,6 +46,7 @@ import call_trace
 import llm_gate
 import llm_stats
 import usage_tokens
+import vision as _vision
 
 USER_HEADER = "x-hwax-user"
 QWEN_MODEL = "hwax-qwen"          # 이 이름만 챗 전용 LLM 으로 — 그 밖은 GLM(PLAN §3.3)
@@ -55,6 +56,9 @@ PING_S = 15.0                     # 스트림이 조용한 동안 ping 간격
 HEAD_WAIT_S = 10.0                # 응답을 열기 전에 상류 머리(상태)를 기다리는 창 — PING_S 보다 짧다
 IMAGE_TOKENS = 1600               # count_tokens · 시작 어림에서 그림 한 장(크기를 모른다 — Anthropic 의 약 1.15 메가픽셀 한 장)
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+OFFLOOP_BYTES = 1_000_000         # 본문이 이보다 크면 풀기 · 번역 · 어림을 일꾼 스레드에서 — 70 MB 본문(그림 15장) 하나에 이벤트 루프가 0.5초 섰다(12-04 반대 검토)
+_SURROGATE = re.compile("[\ud800-\udfff]")
+_URL_IMAGE_NOTE = "(그림 주소 — 이 길은 주소로 준 그림을 받지 않는다(상류가 사내 주소를 부르게 되는 길이다). 그림은 base64 로 싣는다)"
 _AFFINITY_HEADER = "X-Session-Affinity"   # 챗 전용 LLM 의 부하분산기가 같은 대화를 같은 복제본에 보내는 머리(app._affinity_hook 와 같다 — W-1)
 
 
@@ -162,7 +166,8 @@ def _image_part(block: dict) -> dict | None:
     if src.get("type") == "base64" and src.get("data"):
         return {"type": "image_url", "image_url": {"url": f"data:{src.get('media_type') or 'image/png'};base64,{src['data']}"}}
     if src.get("type") == "url" and src.get("url"):
-        return {"type": "image_url", "image_url": {"url": str(src["url"])}}
+        # 주소 그림은 넘기지 않는다 — 상류(vLLM)가 그 주소를 GET 해 사내 주소를 부르게 되는 길이다(12-04 반대 검토). Claude Code 는 보내지 않는다
+        return {"type": "text", "text": _URL_IMAGE_NOTE}
     return None
 
 
@@ -630,11 +635,15 @@ def _upstream_message(text: str) -> str:
 
 
 def prompt_too_long(msg: str) -> str:
-    """창 넘침 → Claude Code 가 대화를 접는 낱말로 시작하는 글. 수를 읽을 수 있으면 Anthropic 꼴(N tokens > M maximum)을 붙인다."""
+    """창 넘침 → Claude Code 가 알아보는 글. 입력은 창에 드는데 입력 + max_tokens 가 넘으면 Anthropic 의 「input length and `max_tokens` exceed
+    context limit: X + Y > Z」 — Claude Code 가 max_tokens 를 줄여 저절로 다시 보낸다. 모두 「prompt is too long」 으로 옮겨 그 길이 막혀, 그 띠(200k 창이면
+    입력 168k ~ 200k)에서 사람이 /compact 로 맥락을 잃었다(12-04 반대 검토). 입력만으로 넘거나 둘을 가를 수 없으면 「prompt is too long」(대화를 접는다)."""
     window = _first_int(_N_WINDOW, msg)
+    inp, outp = _first_int(_N_INPUT, msg), _first_int(_N_OUTPUT, msg)
+    if window and inp is not None and outp and inp < window:
+        return f"input length and `max_tokens` exceed context limit: {inp} + {outp} > {window} (상류: {msg[:300]})"
     total = _first_int(_N_TOTAL, msg)
     if total is None:
-        inp, outp = _first_int(_N_INPUT, msg), _first_int(_N_OUTPUT, msg)
         total = (inp + (outp or 0)) if inp is not None else None
     head = f"prompt is too long: {total} tokens > {window} maximum" if window and total else "prompt is too long"
     return f"{head} (상류: {msg[:300]})"
@@ -871,7 +880,7 @@ def _affinity_key(req: dict, user: str) -> str:
     """대화 머리 값 — Claude Code 가 metadata.user_id 에 세션을 싣는다. 없으면 사람."""
     md = req.get("metadata") if isinstance(req.get("metadata"), dict) else {}
     base = f"{user}|{md.get('user_id') or ''}"
-    return hashlib.sha256(base.encode()).hexdigest()[:16]
+    return hashlib.sha256(base.encode("utf-8", "replace")).hexdigest()[:16]      # 외톨이 서로게이트가 든 값도 예외 없이(12-04 반대 검토)
 
 
 # ── 창구 ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -880,13 +889,60 @@ def _user_of(request) -> str:
 
 
 async def _body_of(request) -> dict:
+    raw = await request.body()
     try:
-        req = await request.json()
+        req = await asyncio.to_thread(json.loads, raw) if len(raw) > OFFLOOP_BYTES else json.loads(raw)
     except ValueError as exc:
         raise Fail(400, "invalid_request_error", "본문이 JSON 이 아니다") from exc
     if not isinstance(req, dict):
         raise Fail(400, "invalid_request_error", "본문은 JSON 객체여야 한다")
     return req
+
+
+def _scrub(v):
+    """외톨이 서로게이트(잘린 이모지 따위)를 U+FFFD 로 — httpx 가 본문을 UTF-8 로 만들다 실패해 상류에 보내지도 못하고 엉뚱한 500 으로 끝났고, Claude Code 가
+    그것을 열 번 다시 보냈다(12-04 반대 검토)."""
+    if isinstance(v, str):
+        return _SURROGATE.sub("\ufffd", v)          # 짝이 맞는 둘은 파이썬 글에서 이미 한 글자다 — 남은 것은 모두 외톨이
+    if isinstance(v, list):
+        return [_scrub(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _scrub(x) for k, x in v.items()}
+    return v
+
+
+def _has_image_parts(body: dict) -> bool:
+    return any(isinstance(m.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+               for m in body.get("messages") or [] if isinstance(m, dict))
+
+
+def _strip_image_parts(body: dict) -> dict:
+    """그림을 못 받는 상류 — 그림 조각을 빼고 「[그림 N장 — 이 모델은 그림을 읽지 못해 뺐다]」 한 줄로(app 의 vision.strip_images 와 같은 글)."""
+    msgs = []
+    for m in body.get("messages") or []:
+        c = m.get("content") if isinstance(m, dict) else None
+        if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in c):
+            n = sum(1 for p in c if isinstance(p, dict) and p.get("type") == "image_url")
+            texts = [p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"]
+            m = {**m, "content": "\n".join(t for t in texts if t) + f"\n[그림 {n}장 — 이 모델은 그림을 읽지 못해 뺐다]"}
+        msgs.append(m)
+    return {**body, "messages": msgs}
+
+
+def _sees_images(up: Upstream) -> bool:
+    """그 상류가 그림을 받나 — 웹 챗 · 심의와 같은 탐침(vision.supports — 서버마다 한 번, 손잡이 CHAT_LLM_VISION · LLM_VISION)."""
+    setting = os.environ.get("CHAT_LLM_VISION" if up.name == "chat" else "LLM_VISION", "auto")
+    return _vision.supports(setting, up.url, up.key, up.model)
+
+
+def _prepare(req: dict, up: Upstream, user: str) -> tuple[dict, int, list, str]:
+    """번역 · 서로게이트 고치기 · 어림 · 대화 머리 — 한도 자리를 잡기 전에 다 한다(그 사이 예외가 나도 자리가 새지 않는다). BadRequest 는 400."""
+    body = to_openai(req, model=up.model, max_tokens_cap=MAX_TOKENS, temperature_default=TEMPERATURE)
+    try:
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        body = _scrub(body)
+    return body, estimate_tokens(req), body.get("stop") or [], _affinity_key(req, user)
 
 
 async def count_tokens(request):
@@ -913,11 +969,18 @@ async def messages(request, *, glm: tuple[str, str, str]):
     up = resolve(request.app.state, requested, glm)
     STATS["calls"] += 1
     _count_model(requested)
+    big = len(await request.body()) > OFFLOOP_BYTES
     try:
-        body = to_openai(req, model=up.model, max_tokens_cap=MAX_TOKENS, temperature_default=TEMPERATURE)
+        body, est, stops, affinity = await asyncio.to_thread(_prepare, req, up, user) if big else _prepare(req, up, user)
     except BadRequest as exc:
         STATS["errors"] += 1
         return error_response(Fail(400, "invalid_request_error", str(exc)))
+    except Exception as exc:  # noqa: BLE001 — 자리를 잡기 전이라 새지 않는다. 까닭을 숨기지 않고 400 으로
+        STATS["errors"] += 1
+        return error_response(Fail(400, "invalid_request_error", f"요청을 옮기지 못했다({type(exc).__name__})"))
+    if _has_image_parts(body) and not await asyncio.to_thread(_sees_images, up):
+        # 그림을 못 받는 상류(텍스트 전용 GLM)에 image_url 을 보내면 400 이고, 그림이 이력에 남아 그 세션의 뒤 요청이 모두 실패했다(12-04 반대 검토)
+        body = _strip_image_parts(body)
     if not await LIMITER.acquire(user, SLOT_WAIT_S):
         STATS["rate_limited"] += 1
         return error_response(Fail(429, "rate_limit_error",
@@ -930,12 +993,18 @@ async def messages(request, *, glm: tuple[str, str, str]):
             released["done"] = True
             LIMITER.release(user)
 
-    est = estimate_tokens(req)
-    stops = body.get("stop") or []
-    call = _Call(up, body, stream=bool(req.get("stream")), affinity=_affinity_key(req, user))
+    call = _Call(up, body, stream=bool(req.get("stream")), affinity=affinity)
     if not req.get("stream"):
         try:
-            await call.open()
+            # 사람이 끊으면 상류 호출도 거둔다 — 다 받을 때까지(최대 LLM_TIMEOUT_S) 자리를 쥐고 GLM 이 버려질 답을 만들었다(12-04 반대 검토)
+            opener = asyncio.ensure_future(call.open())
+            while not opener.done():
+                await asyncio.wait({opener}, timeout=1.0)
+                if not opener.done() and await request.is_disconnected():
+                    opener.cancel()
+                    _say(f"{up.name} — 사람이 끊어 비스트리밍 상류 호출을 거뒀다 · 모델 {requested[:40]!r}")
+                    return JSONResponse({"type": "error", "error": {"type": "api_error", "message": "클라이언트가 끊었다"}}, status_code=499)
+            opener.result()
             msg = message_from_openai(call.full, model=requested, msg_id="msg_" + secrets.token_hex(12), input_estimate=est,
                                       stop_sequences=stops)
             _record(up, user, call.full.get("usage"), call.full.get("model"))

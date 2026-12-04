@@ -349,22 +349,36 @@ OVERFLOW_NEW = ("'max_tokens' or 'max_completion_tokens' is too large: 32768. Th
                 "and your request has 180000 input tokens (32768 > 200000 - 180000).")
 
 
+OVERFLOW_INPUT = ("This model's maximum context length is 200000 tokens. However, you requested 242768 tokens "
+                  "(210000 in the messages, 32768 in the completion). Please reduce the length of the messages or completion.")
+# Claude Code 2.0.74 가 max_tokens 를 줄여 저절로 다시 보내는 글의 꼴(바이너리에서 읽은 정규식)
+_CC_MAXTOK = re.compile(r"input length and `max_tokens` exceed context limit: (\d+) \+ (\d+) > (\d+)")
+
+
 @pytest.mark.parametrize("stream", [False, True])
-def test_창_넘침_400은_prompt_is_too_long(monkeypatch, stream):
+def test_입력은_드는데_max_tokens_까지_넘으면_Claude_Code_가_줄여_다시_보내는_꼴(monkeypatch, stream):
+    """모두 「prompt is too long」 으로 옮겨 Claude Code 의 max_tokens 줄이기가 막혔다 — 그 띠에서 사람이 /compact 로 맥락을 잃었다(12-04 반대 검토)."""
     _wire(monkeypatch, lambda r: httpx.Response(400, json={"object": "error", "message": OVERFLOW_OLD, "type": "BadRequestError",
                                                            "code": 400}))
     r = _client().post("/pc-llm/v1/messages", headers=HDR, json=_req(stream=stream))
     assert r.status_code == 400 and r.json()["type"] == "error", r.text
     err = r.json()["error"]
-    assert err["type"] == "invalid_request_error" and err["message"].startswith("prompt is too long: 210000 tokens > 200000 maximum")
+    assert err["type"] == "invalid_request_error" and _CC_MAXTOK.search(err["message"]).groups() == ("177232", "32768", "200000")
     assert ac.health()["errors"] == 1
 
 
+def test_입력만으로_창을_넘으면_prompt_is_too_long(monkeypatch):
+    _wire(monkeypatch, lambda r: httpx.Response(400, json={"message": OVERFLOW_INPUT}))
+    r = _client().post("/pc-llm/v1/messages", headers=HDR, json=_req())
+    err = r.json()["error"]
+    assert r.status_code == 400 and err["message"].startswith("prompt is too long: 242768 tokens > 200000 maximum") and not _CC_MAXTOK.search(err["message"])
+
+
 def test_창_넘침_문구의_수_읽기():
-    assert ac.prompt_too_long(OVERFLOW_NEW).startswith("prompt is too long: 212768 tokens > 200000 maximum")
+    assert _CC_MAXTOK.search(ac.prompt_too_long(OVERFLOW_NEW)).groups() == ("180000", "32768", "200000"), "vLLM 새 꼴도 줄이기 길로"
     assert ac.prompt_too_long("context length exceeded").startswith("prompt is too long (")
     f = ac.classify(400, json.dumps({"error": {"message": OVERFLOW_NEW, "type": "BadRequestError", "code": 400}}))
-    assert (f.status, f.etype) == (400, "invalid_request_error") and f.message.startswith("prompt is too long")
+    assert (f.status, f.etype) == (400, "invalid_request_error") and _CC_MAXTOK.search(f.message)
 
 
 def test_응답을_연_뒤의_실패는_SSE_error_사건(monkeypatch):
@@ -380,7 +394,7 @@ def test_응답을_연_뒤의_실패는_SSE_error_사건(monkeypatch):
     r = _client().post("/pc-llm/v1/messages", headers=HDR, json=_req(stream=True))
     ev = _events(r.text)
     assert r.status_code == 200 and ev[0][0] == "message_start" and ev[-1][0] == "error", ev
-    assert ev[-1][1]["error"]["type"] == "invalid_request_error" and ev[-1][1]["error"]["message"].startswith("prompt is too long")
+    assert ev[-1][1]["error"]["type"] == "invalid_request_error" and _CC_MAXTOK.search(ev[-1][1]["error"]["message"])
 
 
 def test_흘리던_상류가_끊기면_SSE_error_사건(monkeypatch):
@@ -551,3 +565,80 @@ def test_서버별_현황에_든다_성공_흘림_오류_모두(monkeypatch):
     assert row["error_kinds"] == {"http_5xx": 1} and row["last_error"]["status"] == 503, row
     assert row["first_ms"]["n"] == 1 and row["total_ms"]["n"] == 2, "흘린 호출만 첫 조각을 잰다 · 성공 둘의 끝까지"
     assert row["inflight"] == 0, "지금 도는 수가 새지 않는다"
+
+
+# ── 12-04 반대 검토 ──────────────────────────────────────────────────────────────────────────────────────────────
+def test_한도_자리를_잡기_전에_옮기기를_끝내_예외가_나도_자리가_새지_않는다(monkeypatch):
+    """자리를 잡은 뒤 대화 머리(.encode())가 외톨이 서로게이트로 터져 자리가 영구히 샜다 — 두 번이면 그 사람은 재기동 전까지 늘 429(12-04 반대 검토)."""
+    up = _wire(monkeypatch, lambda r: httpx.Response(200, json=_full("답")))
+    raw = json.dumps(_req(metadata={"user_id": "PLACEHOLDER"})).replace("PLACEHOLDER", "\\ud800").encode()
+    for _ in range(3):
+        r = _client().post("/pc-llm/v1/messages", headers={**HDR, "content-type": "application/json"}, content=raw)
+        assert r.status_code == 200, r.text
+    monkeypatch.setattr(ac, "estimate_tokens", lambda req: 1 / 0)
+    r = _client().post("/pc-llm/v1/messages", headers=HDR, json=_req())
+    assert r.status_code == 400 and "ZeroDivisionError" in r.json()["error"]["message"]
+    assert len(up.seen) == 3                                         # 자리 누수는 _clean 픽스처가 본다
+
+
+def test_내용의_외톨이_서로게이트는_고쳐_보내고_엉뚱한_500_으로_끝나지_않는다(monkeypatch):
+    up = _wire(monkeypatch, lambda r: httpx.Response(200, json=_full("답")))
+    raw = json.dumps(_req(messages=[{"role": "user", "content": "잘린 이모지 PLACEHOLDER 끝"}])).replace("PLACEHOLDER", "\\ud83d").encode()
+    r = _client().post("/pc-llm/v1/messages", headers={**HDR, "content-type": "application/json"}, content=raw)
+    assert r.status_code == 200, r.text
+    sent = up.seen[0][2]["messages"][-1]["content"]
+    assert "잘린 이모지 � 끝" == sent
+
+
+def test_주소로_준_그림은_상류로_넘기지_않는다(monkeypatch):
+    """상류(vLLM)가 그 주소를 GET 해 사내 주소를 부르게 되는 길이다(12-04 반대 검토) — 안내 글로 바꾼다."""
+    up = _wire(monkeypatch, lambda r: httpx.Response(200, json=_full("답")))
+    monkeypatch.setattr(ac, "_sees_images", lambda u: True)
+    img = {"type": "image", "source": {"type": "url", "url": "http://169.254.169.254/latest/meta-data/"}}
+    r = _client().post("/pc-llm/v1/messages", headers=HDR, json=_req(messages=[{"role": "user", "content": [img, {"type": "text", "text": "봐"}]}]))
+    assert r.status_code == 200
+    body = json.dumps(up.seen[0][2], ensure_ascii=False)
+    assert "169.254.169.254" not in body and "주소로 준 그림을 받지 않는다" in body
+
+
+@pytest.mark.parametrize("sees", [True, False])
+def test_그림을_못_받는_상류에는_그림을_빼고_한_줄로_알린다(monkeypatch, sees):
+    """텍스트 전용 GLM 에 image_url 을 보내면 400 이고 그 세션의 뒤 요청이 모두 실패했다 — 웹 챗 · 심의와 같은 탐침을 본다(12-04 반대 검토)."""
+    up = _wire(monkeypatch, lambda r: httpx.Response(200, json=_full("답")))
+    monkeypatch.setattr(ac, "_sees_images", lambda u: sees)
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}
+    r = _client().post("/pc-llm/v1/messages", headers=HDR, json=_req(messages=[{"role": "user", "content": [img, {"type": "text", "text": "봐"}]}]))
+    assert r.status_code == 200
+    last = up.seen[0][2]["messages"][-1]["content"]
+    if sees:
+        assert isinstance(last, list) and any(p.get("type") == "image_url" for p in last)
+    else:
+        assert isinstance(last, str) and "[그림 1장 — 이 모델은 그림을 읽지 못해 뺐다]" in last and "봐" in last
+
+
+def test_비스트리밍은_사람이_끊으면_상류_호출을_거두고_자리를_돌려준다(monkeypatch):
+    """다 받을 때까지(최대 LLM_TIMEOUT_S) 자리를 쥐고 GLM 이 버려질 답을 만들었다 — 붐빌 때 그 사람이 429(12-04 반대 검토)."""
+    import time as _t
+
+    async def slow(r):
+        await asyncio.sleep(10)
+        return httpx.Response(200, json=_full("늦은 답"))
+    _wire(monkeypatch, slow)
+
+    class _Gone:
+        headers = {ac.USER_HEADER: USER}
+        app = a.app
+
+        def __init__(self):
+            self.t0 = _t.monotonic()
+
+        async def body(self):
+            return json.dumps(_req()).encode()
+
+        async def is_disconnected(self):
+            return _t.monotonic() - self.t0 > 0.3
+
+    t = _t.monotonic()
+    r = asyncio.run(ac.messages(_Gone(), glm=(a.VLLM_BASE_URL, a.VLLM_MODEL, a.VLLM_API_KEY)))
+    assert r.status_code == 499 and _t.monotonic() - t < 5, "끊긴 뒤 곧 거둔다"
+    assert ac.LIMITER.total == 0
