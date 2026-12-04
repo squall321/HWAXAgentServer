@@ -27,6 +27,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 
@@ -46,6 +47,7 @@ ERROR_MAX = 2_000                    # 결과 창구의 오류 글(파일 크기
 FAIL_MARK = "✖"                 # ✖ — app._TOOL_FAIL_MARK 와 같은 글자(실패 결과의 머리 — _result_ok 가 머리로 가른다, 시험이 맞댄다)
 NAMES = ("local_list", "local_read", "local_search", "local_upload", "local_write", "local_download")
 _WRITE_OPS = ("write", "download")   # 결과를 못 받았을 때 '쓰였는지 모른다' 고 말할 op
+OFFLOOP_CHARS = 1_000_000            # 받은 글이 이보다 길면 앱의 손질(정수 뽑기 — app._local_result)을 일꾼 스레드에서 — 큰 로그 하나가 이벤트 루프를 몇 초씩 세웠다(12-04 반대 검토)
 
 
 class FolderReq(BaseModel):
@@ -251,6 +253,9 @@ def _rel(path, need: bool) -> tuple[str, str]:
     p = path.replace("\\", "/").strip()
     if "\x00" in p:
         return "", "경로에 NUL 글자가 있다"
+    if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in p):
+        # 제어 · 보이지 않는 글자(방향 바꿈 U+202E · 폭 없는 글자 따위) — 허락 카드에 보이는 이름과 실제 이름이 달라진다(12-04 반대 검토)
+        return "", "경로에 보이지 않는 글자(제어 · 방향 바꿈 · 폭 없는 글자)가 있다 — 보이는 글자로만 적어라"
     if p.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", p):
         return "", "절대경로는 받지 않는다 — 연 폴더 기준 상대경로로 적어라"
     parts = [s for s in p.split("/") if s not in ("", ".")]
@@ -303,7 +308,10 @@ async def _ask(op: str, args: dict, config: RunnableConfig) -> str:
     if not ok:
         return f"{FAIL_MARK} PC 폴더 {op} 실패: {error or '브라우저가 까닭 없이 거절했다'}"
     text = text or "(빈 결과 — 브라우저가 글 없이 답했다)"
-    return turn.finish(text) if turn.finish is not None else text
+    if turn.finish is None:
+        return text
+    # 문맥을 복사해 넘긴다 — 손질이 쓰는 턴 상태(유령 ID 출처 집합)는 같은 객체라 스레드에서 더해도 이 턴에 남는다
+    return await asyncio.to_thread(turn.finish, text) if len(text) > OFFLOOP_CHARS else turn.finish(text)
 
 
 # LangChain 은 코루틴에 RunnableConfig 형 인자가 있으면 그 이름으로 실행 설정을 넣는다(사건을 낼 부모 실행이 거기 있다).

@@ -377,6 +377,61 @@ def test_읽기_경로는_상대경로만(path):
     assert why, path
 
 
+@pytest.mark.parametrize("path", ["invoice\u202etxt.bat", "a\u200b.txt", "x\u2066y.md", "tab\there.txt", "z\ufeff.csv"])
+def test_보이지_않는_글자가_든_경로는_거절한다(path):
+    """허락 카드에 보이는 이름과 실제 이름이 달라진다 — U+202E 로 invoice‮txt.bat 가 invoicetab.txt 로 보였다(12-04 반대 검토)."""
+    rel, why = lf._rel(path, need=True)
+    assert rel == "" and "보이지 않는 글자" in why, path
+    assert lf._rel("한글 이름 (2).hwp.hwax.md", need=True) == ("한글 이름 (2).hwp.hwax.md", "")
+
+
+def test_큰_결과의_정수_뽑기는_일꾼_스레드에서_돌고_이_턴의_출처에_남는다(monkeypatch):
+    """큰 로그 하나가 이벤트 루프를 몇 초씩 세웠다(12-04 반대 검토) — 손질은 스레드로, 출처 집합은 같은 객체라 이 턴에 남는다."""
+    import threading
+    monkeypatch.setattr(lf, "OFFLOOP_CHARS", 10)
+    real, seen = a._local_result, []
+
+    def finish(text):
+        seen.append((threading.current_thread() is threading.main_thread(), 98765 in (a._turn_ids.get() or set())))
+        out = real(text)
+        seen.append((None, 98765 in (a._turn_ids.get() or set())))
+        return out
+    monkeypatch.setattr(a, "_local_result", finish)        # 앱은 부를 때 이 이름을 찾는다
+    llm = _Script(steps=[[("local_read", {"path": "big.log"})], "읽었다."])
+    _wire(monkeypatch, llm)
+
+    async def answer(client, data):
+        await _post(client, data, text="run 98765 step 4242 " + "x" * 50)
+    asyncio.run(_drive(_req(), answer))
+    assert seen == [(False, False), (None, True)], "일꾼 스레드에서 돌고, 뽑은 정수가 그 턴의 출처 집합에 들었다"
+    assert _tool_msgs(llm)[-1].content.startswith("run 98765"), "글은 그대로다"
+
+
+def test_출처_정수는_상한까지만_더한다(monkeypatch):
+    monkeypatch.setattr(a, "_turn_ids_max", lambda: 5)
+    box = {1, 2}
+    tok = a._turn_ids.set(box)
+    try:
+        a._learn_ids(" ".join(str(n) for n in range(100, 200)))
+        assert len(box) == 5, "더한 뒤에도 상한을 넘지 않는다"
+        a._learn_ids("7 8 9")
+        assert len(box) == 5
+    finally:
+        a._turn_ids.reset(tok)
+
+
+def test_긴_결과의_미리보기는_앞부분만_접고_서명은_원문_전체로_가른다():
+    big1 = "head   line\n" + "a" * 5_000_000 + "TAIL-1"
+    big2 = "head   line\n" + "a" * 5_000_000 + "TAIL-2"
+    p1, p2 = a._tool_preview(big1), a._tool_preview(big2)
+    assert p1.startswith("head line aaa") and "…#" in p1 and p1 != p2, "앞이 같고 뒤가 다르면 서명이 갈린다"
+    assert a._tool_preview("짧은   글\n둘") == "짧은 글 둘"
+    import time
+    t = time.perf_counter()
+    a._tool_preview("x \n" * 10_000_000)
+    assert time.perf_counter() - t < 1.0, "30 MB 결과의 미리보기가 이벤트 루프를 오래 세우지 않는다"
+
+
 def test_다시_도는_길에서는_기다리지_않는다():
     """그래프를 다시 도는 길(agent.ainvoke — 자동 재시도 · 다시 쓰기)은 사건을 흘릴 스트림이 없다 — 60초 기다리지 않고 곧바로 그렇게 말한다."""
     async def go():

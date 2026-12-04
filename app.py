@@ -1935,9 +1935,12 @@ def _learn_ids(text) -> None:
     id 로 다음 호출이 통과되게 하는 경로다. ⚠ 부모(on_tool_end)가 아니라 자식(도구 코루틴)
     쪽에서 넣는다. 부모에 두면 병렬 호출 시 순서 경합으로 정상 ID 가 차단될 수 있다."""
     src = _turn_ids.get()
-    if src is None or len(src) >= _turn_ids_max():
+    room = _turn_ids_max() - len(src) if src is not None else 0
+    if room <= 0:
         return
-    src |= _int_tokens(text)
+    got = _int_tokens(text)
+    # 상한은 더한 뒤에도 지킨다 — 큰 결과 하나(PC 폴더의 숫자 CSV 따위)가 집합을 수백만 개로 늘렸다(12-04 반대 검토)
+    src |= got if len(got) <= room else set(itertools.islice(got, room))
 
 
 def _local_result(text: str) -> str:
@@ -6631,10 +6634,12 @@ def _tool_preview(v, n: int = 220) -> str:
         if content is not None:
             v = content
         s = json.dumps(v, ensure_ascii=False, default=str) if isinstance(v, (dict, list)) else str(v)
-        s = re.sub(r"\s+", " ", s).strip()
-        if len(s) <= n:
-            return s
-        return s[:n] + "…#" + hashlib.sha1(s.encode("utf-8")).hexdigest()[:6]
+        # 공백 접기는 보일 앞부분만 — 전체에 돌리면 큰 결과(100 MB 로그) 하나에 이벤트 루프가 1초 넘게 섰다(12-04 반대 검토). 서명(#sha1)은 원문 전체로
+        # 재므로 앞이 같고 뒤가 다른 두 결과는 여전히 갈린다.
+        head = re.sub(r"\s+", " ", s[: n * 8 + 64]).strip()
+        if len(s) <= n * 8 + 64 and len(head) <= n:
+            return head
+        return head[:n] + "…#" + hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()[:6]
     except Exception:  # noqa: BLE001 — 미리보기 실패가 스트림을 죽이면 안 됨
         return ""
 
