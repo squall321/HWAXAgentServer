@@ -393,13 +393,29 @@ def _count(v) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
 
+_WRITE_KEYS = ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+
+
 def _tokens(src: dict, keys: tuple, details: tuple) -> dict:
-    """사용량 칸에서 수만 — {prompt, completion, total, cache_read}. 수가 아닌 것은 버린다."""
+    """사용량 칸에서 수만 — {prompt, completion, total, cache_read[, cache_write, cache_write_1h]}. 수가 아닌 것은 버린다.
+    캐시 쓰기는 Anthropic 꼴(langchain-anthropic 의 input_token_details)에만 있다(HWAXPortal docs/chat-llm-claude CC-11). 수명별 몫(5분 · 1시간)이
+    있으면 그 합이 쓴 양이다 — 비스트리밍은 langchain 이 그때 합계 칸을 0 으로 두고, 스트리밍은 끝 사건의 합계 위에 어댑터(chat_claude)가 시작 사건의
+    몫을 더해 둘 다 있다. 몫이 없으면 합계 칸이다(수명 모름 — 1시간 몫에 넣지 않는다). OpenAI 꼴(사내 GLM · Qwen)에는 쓰기 칸이 없다."""
     out = {name: _count(src.get(k)) for name, k in zip(("prompt", "completion", "total"), keys)}
     d = src.get(details[0])
     if isinstance(d, dict):
         out["cache_read"] = _count(d.get(details[1]))
+        total, w5, w1 = (_count(d.get(k)) for k in _WRITE_KEYS)
+        split = (w5 or 0) + (w1 or 0)
+        if split:
+            out["cache_write"], out["cache_write_1h"] = split, w1 or 0
+        elif total is not None or w5 is not None or w1 is not None:
+            out["cache_write"], out["cache_write_1h"] = total or 0, 0
     return {k: v for k, v in out.items() if v is not None}
+
+
+_SPAN_TOKEN = {"cache_read": "llm.token_count.prompt_details.cache_read", "cache_write": "llm.token_count.prompt_details.cache_write",
+               "cache_write_1h": "hwax.llm.cache_write_1h"}
 
 
 def _usage(response) -> tuple[dict, str | None]:
@@ -437,7 +453,7 @@ def _llm_span(c: _Call, *, tokens: dict | None = None, model: str | None = None,
         if m:
             attrs.append(("llm.model_name", m))
         for k, v in (tokens or {}).items():
-            attrs.append(("llm.token_count.prompt_details.cache_read" if k == "cache_read" else f"llm.token_count.{k}", v))
+            attrs.append((_SPAN_TOKEN.get(k) or f"llm.token_count.{k}", v))
         if c.upstream:
             attrs.append(("hwax.llm.upstream", c.upstream))
         if c.first is not None:

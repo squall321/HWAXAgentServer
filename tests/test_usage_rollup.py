@@ -219,7 +219,7 @@ def test_토큰을_더하지_못한_몫이_기간에_있으면_덜_센_답이라
     monkeypatch.setattr(ut, "STORE_DIR", tmp_path / "usage")
     monkeypatch.setattr(ut, "_ensure_thread", lambda: None)
     monkeypatch.setattr(ut, "flush", lambda now=None: 0)            # 쓰기가 실패해 메모리에 남았다(디스크 · 권한 · 잠김)
-    monkeypatch.setattr(ut, "_ACC", {("2026-11-03", ME, "chat", "glm-5"): [1, 0, 5000, 100, 0]})
+    monkeypatch.setattr(ut, "_ACC", {("2026-11-03", ME, "chat", "glm-5"): [1, 0, 5000, 100, 0, 0, 0]})
     v = _view()
     assert v["complete"] is False and v["llm_pending"] == 1
     assert ur.view({"since": "2026-11-05", "until": "2026-11-07"})["complete"] is True, "기간 밖의 몫은 이 답을 덜 세게 하지 않는다"

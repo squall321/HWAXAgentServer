@@ -1,4 +1,4 @@
-# 사람별 LLM 토큰과 '누구의 일' 자리 — 이 서버가 부른 LLM 호출의 입력 · 출력 · 캐시 읽기 토큰을 사람 × KST 날 × 종류 × 모델로 세어 두고 이용 통계 창구에 낸다(HWAXPortal docs/ops-dashboard OD-52 · OD-53)
+# 사람별 LLM 토큰과 '누구의 일' 자리 — 이 서버가 부른 LLM 호출의 입력 · 출력 · 캐시 읽기 · 쓰기 토큰을 사람 × KST 날 × 종류 × 모델로 세어 두고 이용 통계 창구에 낸다(HWAXPortal docs/ops-dashboard OD-52 · OD-53)
 """사용자 결정(2026-11-22) — 에이전트 서버의 사람별 LLM 토큰을 적는다(관리자만 · 400일). 그리고 사람의 일에서 나온 서비스 자격 게이트웨이 호출에
 '누구의 일' 감사 머리를 싣는다(게이트웨이는 감사 줄에만 적는다).
 
@@ -44,13 +44,18 @@ _SCOPE: contextvars.ContextVar = contextvars.ContextVar("hwax_usage_scope", defa
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS tokens (day TEXT NOT NULL, user TEXT NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL, calls INTEGER NOT NULL,"
     " unknown INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, cache_read INTEGER NOT NULL,"
+    " cache_write INTEGER NOT NULL DEFAULT 0, cache_write_1h INTEGER NOT NULL DEFAULT 0,"
     " PRIMARY KEY (day, user, kind, model)) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID",
 )
+# 나중에 더한 칸 — 그 전에 만든 파일에는 열 때 붙인다(기본 0 — 그때는 세지 않았다). 캐시 쓰기 · 그중 1시간 몫(HWAXPortal docs/chat-llm-claude CC-11).
+_ADDED = ("cache_write", "cache_write_1h")
+_COLS = ("day", "user", "kind", "model", "calls", "unknown", "tokens_in", "tokens_out", "cache_read", *_ADDED)
+_NUMS = len(_COLS) - 4
 
 _LOCK = threading.Lock()        # 메모리의 셈(_ACC) — 콜백(이벤트 루프)과 더하는 스레드가 함께 만진다
 _DB_LOCK = threading.Lock()     # sqlite 쓰기는 한 번에 하나
-_ACC: dict[tuple, list] = {}    # (날, 사람, 종류, 모델) → [호출, 모름, 입력, 출력, 캐시 읽기]
+_ACC: dict[tuple, list] = {}    # (날, 사람, 종류, 모델) → [호출, 모름, 입력, 출력, 캐시 읽기, 캐시 쓰기, 그중 1시간]
 _STATE: dict = {"thread": None, "recorded": 0, "flushed": 0, "errors": 0, "last_error": None, "last_flush": None, "pruned_day": None}
 
 
@@ -95,7 +100,7 @@ def _count(v) -> int | None:
 
 
 def record(model: str | None, tokens: dict | None, *, user: str | None = None, kind: str | None = None, now: float | None = None) -> None:
-    """호출 하나 — tokens 는 {prompt, completion, cache_read}(call_trace._usage 꼴). 입력 · 출력이 둘 다 없으면 '모름' 으로 센다."""
+    """호출 하나 — tokens 는 {prompt, completion, cache_read[, cache_write, cache_write_1h]}(call_trace._usage 꼴). 입력 · 출력이 둘 다 없으면 '모름' 으로 센다."""
     try:
         u, k = current()
         u = norm_user(user) if user is not None else u
@@ -105,8 +110,9 @@ def record(model: str | None, tokens: dict | None, *, user: str | None = None, k
         day = datetime.fromtimestamp(time.time() if now is None else now, KST).date().isoformat()
         t = tokens or {}
         tin, tout, tc = _count(t.get("prompt")), _count(t.get("completion")), _count(t.get("cache_read"))
+        tw, tw1 = _count(t.get("cache_write")), _count(t.get("cache_write_1h"))
         with _LOCK:
-            row = _ACC.setdefault((day, u, k, m), [0, 0, 0, 0, 0])
+            row = _ACC.setdefault((day, u, k, m), [0] * _NUMS)
             row[0] += 1
             if tin is None and tout is None:
                 row[1] += 1
@@ -114,6 +120,8 @@ def record(model: str | None, tokens: dict | None, *, user: str | None = None, k
                 row[2] += tin or 0
                 row[3] += tout or 0
                 row[4] += tc or 0
+                row[5] += tw or 0
+                row[6] += tw1 or 0
             _STATE["recorded"] += 1
         _ensure_thread()
     except Exception:  # noqa: BLE001 — 세기가 LLM 호출을 건드리지 않는다
@@ -159,6 +167,14 @@ def _open() -> sqlite3.Connection:
     conn = sqlite3.connect(str(p), timeout=30.0, isolation_level=None)
     for ddl in _SCHEMA:
         conn.execute(ddl)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(tokens)")}
+    for col in _ADDED:
+        if col not in have:
+            try:
+                conn.execute(f"ALTER TABLE tokens ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError as exc:     # 다른 연결이 먼저 붙였다
+                if "duplicate column" not in str(exc):
+                    raise
     return conn
 
 
@@ -177,9 +193,9 @@ def flush(now: float | None = None) -> int:
                 try:
                     conn.execute("INSERT OR IGNORE INTO meta VALUES ('started', ?)", (today.isoformat(),))
                     conn.executemany(
-                        "INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (day, user, kind, model) DO UPDATE SET"
-                        " calls = calls + excluded.calls, unknown = unknown + excluded.unknown, tokens_in = tokens_in + excluded.tokens_in,"
-                        " tokens_out = tokens_out + excluded.tokens_out, cache_read = cache_read + excluded.cache_read",
+                        f"INSERT INTO tokens ({', '.join(_COLS)}) VALUES ({', '.join('?' * len(_COLS))})"
+                        " ON CONFLICT (day, user, kind, model) DO UPDATE SET "
+                        + ", ".join(f"{c} = {c} + excluded.{c}" for c in _COLS[4:]),
                         [(*k, *v) for k, v in batch.items()])
                     if _STATE["pruned_day"] != today:
                         conn.execute("DELETE FROM tokens WHERE day < ?", ((today - timedelta(days=RETAIN_DAYS - 1)).isoformat(),))
@@ -194,7 +210,7 @@ def flush(now: float | None = None) -> int:
         except Exception as exc:  # noqa: BLE001
             with _LOCK:
                 for k, v in batch.items():
-                    row = _ACC.setdefault(k, [0, 0, 0, 0, 0])
+                    row = _ACC.setdefault(k, [0] * _NUMS)
                     for i, n in enumerate(v):
                         row[i] += n
             _STATE["errors"] += 1
@@ -217,10 +233,8 @@ def rows(since: str, until: str, exclude: list[str] | None = None) -> tuple[list
     q = f" AND user NOT IN ({','.join('?' * len(ex))})" if ex else ""
     with _DB_LOCK, closing(_open()) as conn:
         got = conn.execute("SELECT v FROM meta WHERE k = 'started'").fetchone()
-        out = [{"day": d, "user": u, "kind": k, "model": m, "calls": c, "unknown": un, "tokens_in": ti, "tokens_out": to, "cache_read": cr}
-               for d, u, k, m, c, un, ti, to, cr in conn.execute(
-                   "SELECT day, user, kind, model, calls, unknown, tokens_in, tokens_out, cache_read FROM tokens"
-                   f" WHERE day >= ? AND day <= ?{q} ORDER BY day, user, kind, model", (since, until, *ex))]
+        out = [dict(zip(_COLS, r)) for r in conn.execute(
+                   f"SELECT {', '.join(_COLS)} FROM tokens WHERE day >= ? AND day <= ?{q} ORDER BY day, user, kind, model", (since, until, *ex))]
     return out, (got[0] if got else None)
 
 

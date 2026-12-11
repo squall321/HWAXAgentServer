@@ -288,7 +288,15 @@ class ClaudeChatLLM(ChatAnthropic):
         msg, start = super()._make_message_chunk_from_anthropic_event(
             event, stream_usage=True, coerce_content_to_string=False, block_start_event=block_start_event)
         et = getattr(event, "type", "")
-        if et == "content_block_start" and getattr(getattr(event, "content_block", None), "type", "") == "fallback":
+        if et == "message_start" and msg is not None:
+            # 캐시 쓰기의 수명별 몫(5분 · 1시간)은 시작 사건의 usage 에만 있다 — 상위 클래스는 끝 사건(message_delta — 합계만)의 usage 를 쓴다. 0 토큰
+            # 사용량에 몫만 실어 두면 조각을 합칠 때 더해진다(CC-11 — 1시간 캐시가 실제로 걸렸는지 원장에서 본다).
+            cc = getattr(getattr(getattr(event, "message", None), "usage", None), "cache_creation", None)
+            split = {k: getattr(cc, k, None) for k in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")}
+            if any(isinstance(v, int) and v > 0 for v in split.values()):
+                msg.usage_metadata = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+                                      "input_token_details": {k: v for k, v in split.items() if isinstance(v, int)}}
+        elif et == "content_block_start" and getattr(getattr(event, "content_block", None), "type", "") == "fallback":
             # 서버 대체 모델의 경계 — 상위 클래스는 버린다. 되돌릴 때 받은 자리 그대로 있어야 한다(그 둘레 생각 블록 검증에 쓰인다).
             blk = event.content_block.model_dump(mode="json", by_alias=True, exclude_none=True)
             blk["index"] = event.index

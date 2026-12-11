@@ -213,7 +213,7 @@ def test_비스트리밍_답_글과_도구_호출(monkeypatch):
     assert "anthropic" not in json.dumps(headers).lower() and "x-session-affinity" not in headers, "GLM 길은 대화 머리를 싣지 않는다"
     # 사람별 LLM 토큰 — 종류 pc · 그 사람 · 상류 모델 이름
     rows = {k: v for k, v in usage_tokens._ACC.items() if k[2] == "pc"}
-    assert [(k[1], k[3]) for k in rows] == [(USER, "glm-test")] and list(rows.values())[0][2:] == [120, 30, 64]
+    assert [(k[1], k[3]) for k in rows] == [(USER, "glm-test")] and list(rows.values())[0][2:] == [120, 30, 64, 0, 0], "사내 GLM 에는 캐시 쓰기가 없다"
     assert ac.health() == {"inflight": 0, "calls": 1, "errors": 0, "rate_limited": 0, "by_model": {"hwax-glm": 1}}
 
 

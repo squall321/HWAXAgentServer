@@ -176,9 +176,9 @@ def test_창구는_토큰_줄과_적기_시작한_날을_내고_뺄_계정을_�
     ut.record("glm-5", None, user="", kind="other", now=NOW)
     v = ur.view({"since": "2026-11-19", "until": "2026-11-21", "exclude": ["Tester@Example.com"]})
     assert v["llm"] == [{"day": "2026-11-20", "user": "", "kind": "other", "model": "glm-5", "calls": 1, "unknown": 1, "tokens_in": 0,
-                         "tokens_out": 0, "cache_read": 0},
+                         "tokens_out": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0},
                         {"day": "2026-11-20", "user": ME, "kind": "delib", "model": "glm-5", "calls": 1, "unknown": 0, "tokens_in": 10,
-                         "tokens_out": 2, "cache_read": 0}]
+                         "tokens_out": 2, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0}]
     assert v["llm_since"] == datetime.now(KST).date().isoformat(), "처음 더한 날 — 그 전은 기록 전"
     assert "비밀 답" not in json.dumps(v, ensure_ascii=False)
 
@@ -278,3 +278,50 @@ def test_자리는_읽힐_때_한_번_정하고_시험_격리가_임시_자리�
 def test_더할_것이_없으면_파일을_만들지_않는다(store):
     assert ut.flush() == 0 and ut.rows("2026-11-01", "2026-11-30") == ([], None)
     assert not store.exists(), "읽기 · 빈 더하기가 자리를 만들지 않는다"
+
+
+# ── 캐시 쓰기(HWAXPortal docs/chat-llm-claude CC-11) ───────────────────────────────────────────────────────────
+def _details(store):
+    with closing(sqlite3.connect(store / "llm-tokens.sqlite")) as c:
+        return c.execute("SELECT model, tokens_in, cache_read, cache_write, cache_write_1h FROM tokens ORDER BY model").fetchall()
+
+
+def _anth(model, details, tin=1000, tout=10) -> LLMResult:
+    msg = AIMessage(content="비밀 답")
+    msg.usage_metadata = {"input_tokens": tin, "output_tokens": tout, "total_tokens": tin + tout, "input_token_details": details}
+    return LLMResult(generations=[[ChatGeneration(message=msg)]], llm_output={"model_name": model})
+
+
+def test_캐시_쓰기는_수명별_몫이_있으면_그_합이고_없으면_합계_칸이다(store):
+    rec = ut._recorder_class()()
+    for model, det in (
+        ("claude-a", {"cache_read": 200, "cache_creation": 0, "ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 600}),   # 비스트리밍 꼴
+        ("claude-b", {"cache_read": 200, "cache_creation": 700, "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 700}),   # 스트리밍 꼴(어댑터가 몫을 더함)
+        ("claude-c", {"cache_read": 200, "cache_creation": 300}),                                                                  # 몫 없음 — 수명 모름
+        ("claude-d", {"cache_read": 0}),                                                                                           # 쓰기 칸 없음
+    ):
+        rid = object()
+        rec.on_chat_model_start({}, [[]], run_id=rid, invocation_params={"model": model})
+        rec.on_llm_end(_anth(model, det), run_id=rid)
+    _call(rec, (500, 5, 100), via="metadata", model="glm-5")       # OpenAI 꼴(사내 LLM)에는 쓰기가 없다
+    ut.flush(NOW)
+    assert _details(store) == [("claude-a", 1000, 200, 700, 600), ("claude-b", 1000, 200, 700, 700), ("claude-c", 1000, 200, 300, 0),
+                               ("claude-d", 1000, 0, 0, 0), ("glm-5", 500, 100, 0, 0)]
+
+
+def test_옛_원장_파일에는_쓰기_칸을_붙이고_지난_줄은_0_이다(store, monkeypatch):
+    store.mkdir(parents=True)
+    with closing(sqlite3.connect(store / "llm-tokens.sqlite")) as c:     # 칸을 더하기 전의 꼴 그대로
+        c.execute("CREATE TABLE tokens (day TEXT NOT NULL, user TEXT NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL, calls INTEGER NOT NULL,"
+                  " unknown INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, cache_read INTEGER NOT NULL,"
+                  " PRIMARY KEY (day, user, kind, model)) WITHOUT ROWID")
+        c.execute("INSERT INTO tokens VALUES ('2026-11-19', ?, 'chat', 'claude-a', 2, 0, 900, 20, 400)", (ME,))
+        c.commit()
+    ut.record("claude-a", {"prompt": 100, "completion": 1, "cache_read": 10, "cache_write": 50, "cache_write_1h": 50}, user=ME, kind="chat", now=NOW)
+    ut.flush(NOW)
+    rows, _ = ut.rows("2026-11-19", "2026-11-20")
+    assert [(r["day"], r["tokens_in"], r["cache_read"], r["cache_write"], r["cache_write_1h"]) for r in rows] == \
+        [("2026-11-19", 900, 400, 0, 0), ("2026-11-20", 100, 10, 50, 50)], "지난 줄은 0(그때는 세지 않았다) · 새 줄은 센 대로"
+    ut.record("claude-a", {"prompt": 1, "completion": 1, "cache_write": 7, "cache_write_1h": 0}, user=ME, kind="chat", now=NOW)
+    ut.flush(NOW)                                                    # 붙인 뒤 다시 열어도(칸이 이미 있다) 그대로 더한다
+    assert ut.rows("2026-11-20", "2026-11-20")[0][0]["cache_write"] == 57

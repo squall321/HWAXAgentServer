@@ -644,8 +644,11 @@ def test_Claude_턴의_토큰을_사람_종류_모델로_센다(monkeypatch, tmp
     ut._reset_for_tests()
     # 진짜 꼴 — message_delta 의 usage 는 누적 입력 · 캐시 읽기를 함께 싣고(SDK MessageDeltaUsage), langchain-anthropic 은 message_start 의 usage 를
     # 버리고 이것을 쓴다. 이 파일의 _message 는 끝 사건에 출력만 실어(옛 꼴) 입력이 0 으로 보였다 — 이 시험만 진짜 꼴로 둔다.
+    # 캐시 쓰기의 수명별 몫은 시작 사건(message_start)의 usage.cache_creation 에만 있다 — 끝 사건에는 합계(cache_creation_input_tokens)만(CC-11).
     evs = _message(_text(0, "답이다."))
-    evs[-2] = {**evs[-2], "usage": {"input_tokens": 12, "cache_read_input_tokens": 5, "output_tokens": 30}}
+    evs[0]["message"]["usage"] = {"input_tokens": 12, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 700, "output_tokens": 1,
+                                  "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 700}}
+    evs[-2] = {**evs[-2], "usage": {"input_tokens": 12, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 700, "output_tokens": 30}}
     st = _boot(monkeypatch, tmp_path, claude=_Claude([evs]), CLAUDE_CHAT_MODEL=MODEL, CLAUDE_CHAT_FOR="all")
     cbs = [type(c).__name__ for c in (st.claude_chat.runnable.callbacks or [])]
     assert "UsageTokensRecorder" in cbs, f"Claude LLM 에 사용량 기록기가 없다 — {cbs}"
@@ -660,9 +663,11 @@ def test_Claude_턴의_토큰을_사람_종류_모델로_센다(monkeypatch, tmp
         rows = {k: list(v) for k, v in ut._ACC.items()}
     mine = {k: v for k, v in rows.items() if k[1] == "kim@corp.test" and k[3] == MODEL}
     assert mine, f"Claude 턴이 기록되지 않았다 — {rows}"
-    (_day, _u, kind, _m), (calls, unknown, tin, tout, _tc) = next(iter(mine.items()))
-    # 입력은 캐시 읽기를 포함한 합이다(langchain usage_metadata 의 관례 — OpenAI prompt_tokens 와 같은 셈) — 12 + 5. 캐시 읽기는 따로 5.
-    assert kind == "chat" and calls >= 1 and unknown == 0 and (tin, tout) == (17, 30) and _tc == 5, mine
+    (_day, _u, kind, _m), (calls, unknown, tin, tout, _tc, tw, tw1) = next(iter(mine.items()))
+    # 입력은 캐시 읽기 · 쓰기를 포함한 합이다(langchain usage_metadata 의 관례 — OpenAI prompt_tokens 와 같은 셈) — 12 + 5 + 700(몫을 더해도 두 번 세지
+    # 않는다). 캐시 읽기는 따로 5, 쓰기 700 · 그중 1시간 700.
+    assert kind == "chat" and calls >= 1 and unknown == 0 and (tin, tout) == (717, 30) and _tc == 5, mine
+    assert (tw, tw1) == (700, 700), mine
 
 
 
