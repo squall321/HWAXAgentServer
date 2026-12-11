@@ -360,6 +360,7 @@ def test_켜면_설정대로_짓고_health_에는_키가_없다(monkeypatch, tmp
     info = st.claude_chat_info
     assert info["enabled"] and info["for"] == "feat:chat-claude" and info["effort"] == "high"
     assert info["ctx_tokens"] == 1_000_000 and info["max_tokens"] == 64000 and info["server_fallback"] == "default"
+    assert info["cache"] == "auto · system(1h) · 의장 해설 없음", "/health 가 실제 수명을 말한다(CC-11)"
     assert info["key_file"] == {"present": True, "read": True, "mode": "0600"}
     assert info["fallback"] == {"enabled": True, "to": a.VLLM_MODEL, "count": 0, "last_at": None}
     monkeypatch.setattr(a.app.state, "claude_chat_info", info, raising=False)

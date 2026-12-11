@@ -1069,7 +1069,8 @@ def _build_claude_chat(base_chat, mk, *, temperature: float, max_tokens: int, ti
     import httpx  # noqa: PLC0415
 
     info: dict = {"enabled": True, "model": model, "for": cfg["for"], "effort": cfg["effort"], "max_tokens": cfg["max_tokens"],
-                  "ctx_tokens": cfg["ctx_tokens"], "thinking": "adaptive · summarized", "cache": "auto(ephemeral)",
+                  "ctx_tokens": cfg["ctx_tokens"], "thinking": "adaptive · summarized",
+                  "cache": f"auto · system({_cc.CACHE.get('ttl', '5m')}) · 의장 해설 없음",
                   "server_fallback": "default" if cfg["server_fallback"] else None, "key_file": key_info,
                   "models": list(models), "efforts": list(efforts),
                   "no_server_fallback": [m for m in models if not _cc.server_fallback_ok(m)] if cfg["server_fallback"] else [],
