@@ -316,6 +316,35 @@ def test_고르기는_권한_칸과_사람_신원이_있을_때만이다(monkeyp
 
 # ── 켜기 · 설정 · /health ─────────────────────────────────────────────────────────────────────────────────────────
 
+
+@needs_anthropic
+def test_한_번만_부르는_사본은_캐시_표지를_달지_않고_원본은_그대로다(monkeypatch, tmp_path):
+    import chat_claude as cc
+    st = _boot(monkeypatch, tmp_path, CLAUDE_CHAT_MODEL=MODEL)
+    primary = st.claude_chat.runnable
+    msgs = [SystemMessage(content="해설을 쓴다"), HumanMessage(content="결정문 …")]
+    want = {"type": "ephemeral", "ttl": "1h"}
+    p1 = primary._get_request_payload(msgs)
+    assert p1["cache_control"] == want and p1["system"][-1]["cache_control"] == want
+    once = cc.one_shot(primary)
+    p2 = once._get_request_payload(msgs)
+    assert "cache_control" not in json.dumps(p2), "자동 표지도 시스템 표지도 없다 — 읽힐 일 없이 쓰기 할증만 낸다(CC-11)"
+    assert p2["model"] == p1["model"] and p2["thinking"] == p1["thinking"] and p2["fallbacks"] == p1["fallbacks"], "그 밖은 같다"
+    assert primary.model_kwargs["cache_control"] == want and primary.hwax_cache is True, "원본(웹 챗)은 그대로"
+    assert once.callbacks == primary.callbacks, "같은 기록기 — 해설 토큰도 센다"
+    assert cc.one_shot(st.llm) is st.llm, "Claude 어댑터가 아니면 그대로"
+
+
+@needs_anthropic
+def test_의장_해설의_Claude_자리는_캐시_표지_없는_사본이다(monkeypatch, tmp_path):
+    monkeypatch.setenv("DELIB_COMMENTARY", "auto")
+    st = _boot(monkeypatch, tmp_path, CLAUDE_CHAT_MODEL=MODEL)
+    req = a.ChatRequest(message="/심의 x", user_email="kim@corp.test", entitlements=["feat:deliberation", "feat:chat-claude"])
+    slot = a._delib_commentary_claude(types.SimpleNamespace(state=st), req)
+    assert slot is not None and slot["model"] == MODEL
+    assert slot["llm"].hwax_cache is False and "cache_control" not in slot["llm"].model_kwargs
+    assert st.claude_chat.runnable.model_kwargs["cache_control"] == {"type": "ephemeral", "ttl": "1h"}, "웹 챗 쪽은 그대로"
+
 @needs_anthropic
 def test_켜면_설정대로_짓고_health_에는_키가_없다(monkeypatch, tmp_path, capsys):
     st = _boot(monkeypatch, tmp_path, CLAUDE_CHAT_MODEL=MODEL, CLAUDE_CHAT_EFFORT="high")
@@ -326,7 +355,7 @@ def test_켜면_설정대로_짓고_health_에는_키가_없다(monkeypatch, tmp
     assert primary.output_config == {"effort": "high"} and primary.effort is None, \
         "effort 칸이 아니라 output_config 로 — 호출 인자(검토자의 effort low)가 이기게"
     assert primary.betas == ["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01"]
-    assert primary.model_kwargs == {"cache_control": {"type": "ephemeral"}, "fallbacks": "default"}
+    assert primary.model_kwargs == {"cache_control": {"type": "ephemeral", "ttl": "1h"}, "fallbacks": "default"}, "1시간 캐시(CC-11)"
     assert isinstance(fb, a._VisionGuardLLM) and fb.model_name == a.VLLM_MODEL, "챗 전용 LLM 이 없는 박스는 VLLM_*(그림 막이)로 넘긴다"
     info = st.claude_chat_info
     assert info["enabled"] and info["for"] == "feat:chat-claude" and info["effort"] == "high"
@@ -338,7 +367,7 @@ def test_켜면_설정대로_짓고_health_에는_키가_없다(monkeypatch, tmp
     assert FAKE_KEY not in shown and "anthropic.key" not in json.dumps(a._claude_chat_health()), "키 값 · 경로는 어디에도 없다"
     st = _boot(monkeypatch, tmp_path, CLAUDE_CHAT_MODEL=MODEL, CLAUDE_CHAT_SERVER_FALLBACK="0", CLAUDE_CHAT_FOR="all")
     assert st.claude_chat.runnable.betas == ["thinking-binding-controls-2026-08-01"]
-    assert st.claude_chat.runnable.model_kwargs == {"cache_control": {"type": "ephemeral"}}
+    assert st.claude_chat.runnable.model_kwargs == {"cache_control": {"type": "ephemeral", "ttl": "1h"}}
     assert st.claude_chat_info["server_fallback"] is None and st.claude_chat_info["for"] == "all"
 
 
@@ -401,14 +430,15 @@ def test_Claude_턴_도구_왕복_둘_생각_블록을_바이트_그대로_되�
         assert not {"temperature", "top_p", "top_k", "extra_body", "chat_template_kwargs", "reasoning_effort"} & set(b), b.keys()
         assert b["model"] == MODEL and b["max_tokens"] == 64000 and b["stream"] is True
         assert b["thinking"] == {"type": "adaptive", "display": "summarized", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
-        assert b["output_config"] == {"effort": "medium"} and b["cache_control"] == {"type": "ephemeral"} and b["fallbacks"] == "default"
+        assert b["output_config"] == {"effort": "medium"} and b["cache_control"] == {"type": "ephemeral", "ttl": "1h"} and b["fallbacks"] == "default"
         assert b.get("tool_choice") in (None, {"type": "auto"}), "강제 tool_choice 는 보내지 않는다"
         assert h["anthropic-beta"] == "thinking-binding-controls-2026-08-01,server-side-fallback-2026-07-01"
         assert h["x-api-key"] == FAKE_KEY and "x-session-affinity" not in h, "대화 머리(부하분산기용)는 Anthropic 에 싣지 않는다"
     # 도구 목록 · 시스템 글은 왕복마다 바이트까지 같다(캐시 · 생각 블록 묶임) — 앞부분은 덧붙이기만 한다.
     assert b1["system"] == b2["system"] == b3["system"] and b1["tools"] == b2["tools"] == b3["tools"]
     assert len(b1["system"]) == 1 and b1["system"][0]["type"] == "text" and b1["system"][0]["text"] == a._system_prompt()
-    assert b1["system"][0]["cache_control"] == {"type": "ephemeral"}, "도구 + 시스템 글은 턴을 넘어 읽히게 표지를 단다"
+    assert b1["system"][0]["cache_control"] == b1["cache_control"] == {"type": "ephemeral", "ttl": "1h"}, \
+        "도구 + 시스템 글은 턴을 넘어 읽히게 표지를 단다 — 자동 표지와 같은 수명(긴 것이 짧은 것보다 앞이어야 해 다르면 400)"
     assert b2["messages"] == b3["messages"][:len(b2["messages"])], "앞 왕복의 메시지는 바뀌지 않는다(덧붙이기만)"
     want1 = [{"type": "thinking", "thinking": THINK1, "signature": SIG1}, {"type": "text", "text": TEXT1},
              {"type": "tool_use", "name": "lookup", "input": {"q": "A"}, "id": "toolu_A"}]

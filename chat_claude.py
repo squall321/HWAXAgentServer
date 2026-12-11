@@ -40,7 +40,10 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 BLOCKS = "hwax_claude_blocks"                # additional_kwargs 칸 — 받은 블록 조각(되돌리기의 원본)
 THINKING_BETA = "thinking-binding-controls-2026-08-01"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-CACHE = {"type": "ephemeral"}                # 5분 캐시 — 최상위 자동(SDK 0.125 beta create 의 cache_control) + 마지막 시스템 블록
+# 1시간 캐시(HWAXPortal docs/chat-llm-claude CC-11) — 최상위 자동(SDK 0.125 beta create 의 cache_control) + 마지막 시스템 블록. 사람이 답을 읽고 다음 질문을
+# 치는 사이가 5분을 넘기 쉬워 5분 캐시는 턴마다 앞부분 전체를 다시 썼다. 둘은 같은 값이어야 한다 — 긴 수명이 짧은 것보다 앞이어야 해서 5분 시스템 표지 뒤의
+# 1시간 자동 표지는 400 이다.
+CACHE = {"type": "ephemeral", "ttl": "1h"}
 _OPENAI_ONLY = ("extra_body", "chat_template_kwargs", "reasoning_effort", "temperature", "top_p", "top_k")
 _DROP_BEFORE_FALLBACK = ("thinking", "redacted_thinking", "tool_use")
 
@@ -254,6 +257,7 @@ class ClaudeChatLLM(ChatAnthropic):
     # httpx.AsyncClient 를 준다(hwax_http_client) — 실제 API 에 닿지 않는다.
     hwax_timeout: Any = None
     hwax_http_client: Any = None
+    hwax_cache: bool = True    # 시스템 블록에 캐시 표지를 다는가 — 한 번만 부르는 사본(one_shot)은 False
 
     @cached_property
     def _async_client(self) -> anthropic.AsyncClient:
@@ -270,6 +274,8 @@ class ClaudeChatLLM(ChatAnthropic):
         # 캐시 표지 둘 — 최상위 자동(늘어나는 대화 꼬리 · 한 턴의 도구 왕복)과 마지막 시스템 블록(도구 목록 + 시스템 글 — 턴이 바뀌어도 같은
         # 앞부분이라 다음 턴도 읽는다). 표지를 달거나 옮겨도 생각 블록의 묶임은 깨지지 않는다.
         sysm = payload.get("system")
+        if not self.hwax_cache:
+            return payload
         if isinstance(sysm, str) and sysm:
             payload["system"] = [{"type": "text", "text": sysm, "cache_control": dict(CACHE)}]
         elif isinstance(sysm, list) and sysm and isinstance(sysm[-1], dict) and sysm[-1].get("type") == "text":
@@ -305,6 +311,15 @@ class ClaudeChatLLM(ChatAnthropic):
         turn = _Turn()
         for gen in super()._stream(messages, stop=stop, run_manager=None, stream_usage=True, **kwargs):
             yield turn.chunk(gen)
+
+
+def one_shot(llm):
+    """한 번만 부르는 호출(심의 의장 해설 — HWAXPortal docs/delib-breadth W3)용 사본 — 캐시 표지를 달지 않는다. 끝이 매번 다른 글이라 읽힐 일 없이
+    쓰기 할증(1시간 2배)만 낸다(CC-11). 클라이언트 · 콜백 · 생각 설정은 그대로(토큰은 그대로 센다). Claude 어댑터가 아니면 그대로 돌려준다."""
+    if not isinstance(llm, ClaudeChatLLM):
+        return llm
+    kw = {k: v for k, v in (llm.model_kwargs or {}).items() if k != "cache_control"}
+    return llm.model_copy(update={"hwax_cache": False, "model_kwargs": kw})
 
 
 def build(*, model: str, key: str, cfg: dict, timeout, read_s: float, callbacks: list | None = None,

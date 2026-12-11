@@ -1167,7 +1167,11 @@ def _delib_commentary_claude(app_, req) -> dict | None:
     effort = "high" if "high" in (info.get("efforts") or [de]) else de
     picker = getattr(app_.state, "claude_chat_pick", None)
     llm = picker.get(model, effort) if picker is not None and model and effort else app_.state.claude_chat
-    return {"llm": getattr(llm, "runnable", llm), "model": model or "claude", "effort": effort,
+    llm = getattr(llm, "runnable", llm)
+    cc = sys.modules.get("chat_claude")   # 켠 박스에서만 들어와 있다 — 해설은 한 번만 부르니 캐시 표지 없는 사본(CC-11)
+    if cc is not None:
+        llm = cc.one_shot(llm)
+    return {"llm": llm, "model": model or "claude", "effort": effort,
             "ctx": info.get("ctx_tokens"), "max_tokens": info.get("max_tokens")}
 
 
