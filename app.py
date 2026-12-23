@@ -4503,7 +4503,12 @@ _CONFIRM_JOB_TOOLS = (
     # 자동 파이프라인 계약의 해석 내기(HWAXPortal docs/auto-pipeline — StepForge · DynaForge · 열충격이 같은 이름, 게이트웨이는 접두 꼴로 낸다). 클러스터
     # 해석을 몇 시간 잡는다. 포털 자동 파이프라인은 서비스 신원으로 챗 턴 밖에서 불러 이 관문이 서지 않는다 — 웹 챗에서 사람이 부를 때만이다(12-03,
     # DynaForge 공통 계약 R2 의 쓰기 표지 · HE팀 운영자 writes 에 들어간 뒤 — 운영자 쓰기는 주문 말로 통과해 잡의 엄한 규칙이 따로 필요했다).
-    "auto_submit")
+    "auto_submit",
+    # 설계 반복(HWAXPortal docs/cad-revision-loop RL-D41) — 게이트웨이의 사슬 둘(설계안 짓기 · 전각도 낙하 내기)과 SmartTwin 설계 연구의 박자(해석 잡을 낸다).
+    # 사슬을 이어 보기만 하는 부름은 잡이 아니다(_chain_look).
+    "design_candidates_to_decks", "design_decks_evaluate", "study_tick")
+_DESIGN_CHAIN = ("design_candidates_to_decks", "design_decks_evaluate")
+_CHAIN_LOOK_KEYS = frozenset(("chain_id", "view", "cursor", "wait_s"))
 # 절차 실행 시작 — 사람의 확인 카드가 서지 않는 곳(챗 턴 밖)에서는 보내지 않는다(capped 의 G2c). 이름 규칙은 위와 같다(_named).
 _PROCEDURE_START = ("procedure_run_start",)
 # 늘 카드인 바닥 목록 — Report Archive 보고서 쓰기(HWAXPortal docs/request-1125 WD-07). 운영자 정의(he-team.json 의 RA 운영자 confirm — 포털
@@ -4677,6 +4682,13 @@ def _rest_write(name, args) -> str:
     return f"{m} {' '.join(str((_arg_dict(args) or {}).get('path') or '').split())[:120]}".strip()
 
 
+def _chain_look(name, args) -> bool:
+    """이미 시작한(그때 확인한) 설계 사슬을 이어 보기만 하는 부름인가 — 실린 칸이 사슬 id · 보기 · 쪽 · 기다림뿐이다. 다른 칸이 하나라도 값을 가지거나
+    인자를 못 읽으면 아니다(카드 쪽)."""
+    d = _arg_dict(args) if _named(name, _DESIGN_CHAIN) else None
+    return d is not None and {k for k, v in d.items() if v not in (None, "", False, [], {})} <= _CHAIN_LOOK_KEYS
+
+
 def _confirm_class(name, args=None) -> tuple:
     """(부류, 맞은 목록 이름) — 부류는 confirm > job > write(겹치면 더 엄한 쪽), 목록 밖이면 (None, ""). 맞은 이름은 그 부류에서 가장 긴 것이고
     승인 · 중복 판정 열쇠의 앞 칸이다(노출 이름 · 별칭 · 경유로 불러도 같은 호출이면 같은 열쇠). REST 다리(rest_call — 별칭 · 충돌 접두를 단
@@ -4689,6 +4701,8 @@ def _confirm_class(name, args=None) -> tuple:
         return None, ""
     if _rest_write(n, args):
         return "confirm", _AGENT_REST_BRIDGE[0]
+    if _chain_look(n, args):
+        return None, ""
     lists = _confirm_lists()
     for kind, names in (("confirm", (*lists["confirm"], *_CONFIRM_ALWAYS_TOOLS)), ("job", _CONFIRM_JOB_TOOLS), ("write", lists["writes"])):
         hit = [t for t in names if n == t or n.endswith("_" + t)]

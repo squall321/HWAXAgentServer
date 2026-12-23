@@ -245,7 +245,7 @@ def test_A9_목록_파일이_없으면_바닥_목록만_돈다(turn_ctx, monkeyp
     assert _run(_gw("insert_block", reached), {"doc_id": "D1"}) == "gateway called insert_block", "운영자 정의가 없으면 쓰기 목록도 없다"
     assert [c["kind"] for c in ctx.pending] == ["job", "job", "job"]
     lists = a._confirm_health()["lists"]
-    assert lists["loaded"] is False and lists["error"] == "없음" and lists["jobs"] == len(a._CONFIRM_JOB_TOOLS) == 27
+    assert lists["loaded"] is False and lists["error"] == "없음" and lists["jobs"] == len(a._CONFIRM_JOB_TOOLS) == 30
     assert (lists["writes"], lists["confirm"]) == (0, 0)
 
 
@@ -885,7 +885,7 @@ def test_health_에_confirm_gate_가_실린다(gate, monkeypatch, tmp_path):
     # overlay — 박스 덧씌우기(포털 docs/he-team-overlay)가 없는 꼴: 지문은 운영자 정의의 지문이다
     no_ov = {"state": "none", "error": None, "changed": [], "added": [], "removed": [], "missing": [],
              "fingerprint": a._json_fp(json.loads(gate.read_text(encoding="utf-8")))}
-    assert h == {"on": True, "lists": {"loaded": True, "error": None, "jobs": 27, "writes": len(a._confirm_lists()["writes"]),
+    assert h == {"on": True, "lists": {"loaded": True, "error": None, "jobs": 30, "writes": len(a._confirm_lists()["writes"]),
                                        "confirm": len(a._confirm_lists()["confirm"]), "overlay": no_ov},
                  "pending": 1, "counts": {"cards": 1, "held_calls": 1, "approved": 0, "executed": 0, "declined": 0,
                                           "unknown_reply": 0, "ordered": 0}}
@@ -1118,6 +1118,34 @@ def test_자동_파이프라인_해석_내기도_바닥_목록이다(turn_ctx, n
     reached = []
     assert a._confirm_class(name) == ("job", "auto_submit")
     assert _held(_run(_gw(name, reached), {"subject": {"project": "P1"}, "profile": "drop"})) and reached == [] and ctx.pending[0]["kind"] == "job"
+
+
+@pytest.mark.parametrize("name, args", [
+    ("design_candidates_to_decks", {"project_id": "P1", "space": "main", "candidates": [{"values": {"t": 1.2}}]}),
+    ("design_candidates_to_decks", {"chain_id": "dc_1", "retry_failed": True}),
+    ("design_decks_evaluate", {"chain_id": "dc_1", "profile": "fast"}),
+    ("design_decks_evaluate", {"chain_id": "dc_1", "tell_failed": True}),
+    ("design_decks_evaluate", '{"chain_id": "dc_1", "profile": "fast"}'),
+    ("design_decks_evaluate", "못 읽는 글"),
+    ("smarttwinmcp_study_tick", {"study_dir": "/s"}), ("study_tick", {"chain_id": "dc_1"})])
+def test_설계_반복의_시작과_해석_내기는_카드가_먼저다(turn_ctx, name, args):
+    """설계안 짓기 · 전각도 낙하 · 설계 연구의 박자는 클러스터와 단일 러너를 오래 잡는다(HWAXPortal docs/cad-revision-loop RL-D41)."""
+    ctx = turn_ctx("이 후보들 결과가 어떤지 알려줘")
+    reached = []
+    assert a._confirm_class(name, args)[0] == "job"
+    if isinstance(args, dict):
+        assert _held(_run(_gw(name, reached), args)) and reached == [] and ctx.pending[0]["kind"] == "job"
+
+
+@pytest.mark.parametrize("args", [{"chain_id": "dc_1"}, {"chain_id": "dc_1", "view": "state", "cursor": 20, "wait_s": 50}, '{"chain_id": "dc_1"}', {},
+                                  {"chain_id": "dc_1", "retry_failed": False, "profile": "", "candidates": []}])
+@pytest.mark.parametrize("name", ["design_candidates_to_decks", "design_decks_evaluate"])
+def test_시작한_설계_사슬을_이어_보는_부름은_카드가_없다(turn_ctx, name, args):
+    ctx = turn_ctx("사슬 어디까지 됐어?")
+    reached = []
+    assert a._confirm_class(name, args) == (None, "")
+    if isinstance(args, dict):
+        assert not _held(_run(_gw(name, reached), args)) and reached and not ctx.pending
 
 
 @pytest.mark.parametrize("msg", ["{cid} 이게 무슨 잡이야?", "{cid} 대신 graph 만 돌려줘", ".", "~", "!", "어...", "확인", "{cid} 는 나중에 생각해볼게",
