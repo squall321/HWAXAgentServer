@@ -4578,7 +4578,7 @@ def _confirm_count(key: str, n: int = 1) -> None:
 def _confirm_lists() -> dict:
     """운영자 정의의 writes · confirm 두 목록 — he-team.json 의 바뀐 시각이 다르면 다시 읽는다(재기동 없이 HP-53 이 채운 목록이 들어온다).
     선택 앱(optional[])의 목록도 넣고, 접두 별칭(<앱 키에서 하이픈을 뺀 것>_<이름> — sync-he-personas.py 가 받는 꼴)은 접두를 뗀 꼴도 넣는다(모델이
-    맨 이름으로 불러도 맞게). 없으면 두 목록이 비고(바닥 목록만 돈다) 까닭은 error 다 — 로그는 처음 한 번. 꼴이 틀린 항목(글이 아닌 이름 ·
+    맨 이름으로 불러도 맞게 — native_prefix 인 운영자의 앱은 빼고). 없으면 두 목록이 비고(바닥 목록만 돈다) 까닭은 error 다 — 로그는 처음 한 번. 꼴이 틀린 항목(글이 아닌 이름 ·
     app 이 빠진 선택 앱 …)은 그것만 건너뛰고 error 에 수를 적으며, 파일을 통째로 못 읽으면(JSON 이 깨짐 · personas 가 없음) 마지막으로 읽은 목록을
     쥔 채 error 만 적는다 — 종전엔 항목 하나의 실수가 앞서 읽어 둔 좋은 목록까지 버려 박스 전체의 쓰기 · 확인 부류가 카드 없이 나갔다(반대 검토 2차).
     error 가 있으면 /health lists.loaded 가 거짓이다(update-all §7 의 ⚠). 같은 자리의 박스 덧씌우기(he-team.local.json — 포털 docs/he-team-overlay)를
@@ -4647,7 +4647,10 @@ def _confirm_lists() -> dict:
                 if not isinstance(o.get("app"), str) or not o["app"]:
                     bad += 1            # app 이 빠진 선택 앱 — 그 목록은 넣되 접두를 뗀 꼴은 짓지 못한다
                 opts.append(o)
-            pre = [a.replace("-", "").lower() + "_" for a in [*lst(p.get("apps")), *(o.get("app") for o in opts)] if isinstance(a, str) and a]
+            # native_prefix — 도구의 원래 이름이 이미 앱 이름으로 시작하는 앱(부품 앱). 별칭이 아니라서 떼면 안 된다: thermalforge_report 의 'report' 가
+            # 꼬리 맞춤으로 inspect_report 같은 남의 읽기 도구마다 카드를 세웠다(HWAXPortal docs/request-1226 R26-7)
+            own = [] if p.get("native_prefix") is True else lst(p.get("apps"))
+            pre = [a.replace("-", "").lower() + "_" for a in [*own, *(o.get("app") for o in opts)] if isinstance(a, str) and a]
             for fld in ("writes", "confirm"):
                 for n in [*lst(p.get(fld)), *(x for o in opts for x in lst(o.get(fld)))]:
                     if not isinstance(n, str) or not n.strip():

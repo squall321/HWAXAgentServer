@@ -282,6 +282,22 @@ def test_A10_접두_별칭만_적어도_맨_이름까지_막고_겹치면_confir
     assert "되돌리기 어려운 작업이라" in a._confirm_refusal("cancel_job", "confirm", False)
 
 
+def test_A10b_원래_이름이_앱_이름으로_시작하는_앱은_접두를_떼지_않는다(gate):
+    """부품 앱(native_prefix) — thermalforge_report 의 접두를 떼면 꼬리 report 가 inspect_report 에 걸려 조회마다 카드가 섰다(HWAXPortal docs/request-1226 R26-7)."""
+    doc = json.loads(gate.read_text(encoding="utf-8"))
+    op = {"key": "he-cad-thermalforge", "apps": ["thermalforge"], "writes": ["thermalforge_report"], "confirm": ["thermalforge_commit"]}
+
+    def cls(native):
+        gate.write_text(json.dumps({"personas": [*doc["personas"], {**op, **native}]}, ensure_ascii=False), encoding="utf-8")
+        os.utime(gate, ns=(time.time_ns(), time.time_ns() + cls.n * 2_000_000_000))
+        cls.n += 1
+        return a._confirm_class("inspect_report"), a._confirm_class("thermalforge_report"), a._confirm_class("thermalforge_commit")
+    cls.n = 1
+    own = (("write", "thermalforge_report"), ("confirm", "thermalforge_commit"))
+    assert cls({"native_prefix": True}) == ((None, ""), *own)
+    assert cls({}) == (("write", "report"), *own), "표지가 없으면 종전 셈이다"
+
+
 def test_A11_손잡이를_끄면_막지_않고_넷째_규칙이_종전_글이다(turn_ctx, monkeypatch, tmp_path):
     turn_ctx("이 판의 낙하에 취약한 부품을 알려줘")
     monkeypatch.setattr(a, "CHAT_CONFIRM_GATE", False)
