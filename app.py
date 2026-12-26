@@ -4506,7 +4506,10 @@ _CONFIRM_JOB_TOOLS = (
     "auto_submit",
     # 설계 반복(HWAXPortal docs/cad-revision-loop RL-D41) — 게이트웨이의 사슬 둘(설계안 짓기 · 전각도 낙하 내기)과 SmartTwin 설계 연구의 박자(해석 잡을 낸다).
     # 사슬을 이어 보기만 하는 부름은 잡이 아니다(_chain_look).
-    "design_candidates_to_decks", "design_decks_evaluate", "study_tick")
+    "design_candidates_to_decks", "design_decks_evaluate", "study_tick",
+    # 부품 앱의 STEP · 덱을 두 앱으로 보내기(게이트웨이 로컬 도구 — HWAXPortal docs/forge-transfer). 새 과제 · 세션을 만들고 형상 읽기 잡까지 건다
+    # (intake 와 같은 일). 운영자 목록은 앱의 도구만 싣는 자리라 여기에 둔다.
+    "forge_step_to_step_forge", "forge_deck_to_dynaforge")
 _DESIGN_CHAIN = ("design_candidates_to_decks", "design_decks_evaluate")
 _CHAIN_LOOK_KEYS = frozenset(("chain_id", "view", "cursor", "wait_s"))
 # 절차 실행 시작 — 사람의 확인 카드가 서지 않는 곳(챗 턴 밖)에서는 보내지 않는다(capped 의 G2c). 이름 규칙은 위와 같다(_named).
