@@ -296,6 +296,9 @@ def test_A10b_원래_이름이_앱_이름으로_시작하는_앱은_접두를_�
     own = (("write", "thermalforge_report"), ("confirm", "thermalforge_commit"))
     assert cls({"native_prefix": True}) == ((None, ""), *own)
     assert cls({}) == (("write", "report"), *own), "표지가 없으면 종전 셈이다"
+    same = {"app": "thermalforge", "needs_tool": "thermalforge_measure", "writes": ["thermalforge_measure"]}
+    assert cls({"native_prefix": True, "optional": [same]}) == ((None, ""), *own), "그 앱의 선택 칸이 접두를 되살리지 않는다"
+    assert a._confirm_class("thermalforge_measure") == ("write", "thermalforge_measure") and a._confirm_class("how_to_measure") == (None, "")
 
 
 def test_A11_손잡이를_끄면_막지_않고_넷째_규칙이_종전_글이다(turn_ctx, monkeypatch, tmp_path):

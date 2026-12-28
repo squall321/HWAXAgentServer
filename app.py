@@ -4649,8 +4649,10 @@ def _confirm_lists() -> dict:
                 opts.append(o)
             # native_prefix — 도구의 원래 이름이 이미 앱 이름으로 시작하는 앱(부품 앱). 별칭이 아니라서 떼면 안 된다: thermalforge_report 의 'report' 가
             # 꼬리 맞춤으로 inspect_report 같은 남의 읽기 도구마다 카드를 세웠다(HWAXPortal docs/request-1226 R26-7)
-            own = [] if p.get("native_prefix") is True else lst(p.get("apps"))
-            pre = [a.replace("-", "").lower() + "_" for a in [*own, *(o.get("app") for o in opts)] if isinstance(a, str) and a]
+            # — 그 앱을 선택 칸(새 도구가 붙었을 때만)에 다시 적어도 같다
+            apps = lst(p.get("apps"))
+            native = apps if p.get("native_prefix") is True else []
+            pre = [a.replace("-", "").lower() + "_" for a in [*apps, *(o.get("app") for o in opts)] if isinstance(a, str) and a and a not in native]
             for fld in ("writes", "confirm"):
                 for n in [*lst(p.get(fld)), *(x for o in opts for x in lst(o.get(fld)))]:
                     if not isinstance(n, str) or not n.strip():
