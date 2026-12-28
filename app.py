@@ -4509,7 +4509,9 @@ _CONFIRM_JOB_TOOLS = (
     "design_candidates_to_decks", "design_decks_evaluate", "study_tick",
     # 부품 앱의 STEP · 덱을 두 앱으로 보내기(게이트웨이 로컬 도구 — HWAXPortal docs/forge-transfer). 새 과제 · 세션을 만들고 형상 읽기 잡까지 건다
     # (intake 와 같은 일). 운영자 목록은 앱의 도구만 싣는 자리라 여기에 둔다.
-    "forge_step_to_step_forge", "forge_deck_to_dynaforge")
+    "forge_step_to_step_forge", "forge_deck_to_dynaforge",
+    # 세트에서 켠 부품 상세를 덱에 반영하기(게이트웨이 로컬 도구 — HWAXPortal docs/forge-cad). DynaForge 에 새 세션과 잡을 만든다.
+    "step_forge_set_to_dynaforge")
 _DESIGN_CHAIN = ("design_candidates_to_decks", "design_decks_evaluate")
 _CHAIN_LOOK_KEYS = frozenset(("chain_id", "view", "cursor", "wait_s"))
 # 절차 실행 시작 — 사람의 확인 카드가 서지 않는 곳(챗 턴 밖)에서는 보내지 않는다(capped 의 G2c). 이름 규칙은 위와 같다(_named).
