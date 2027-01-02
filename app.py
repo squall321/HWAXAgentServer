@@ -51,10 +51,11 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_openai import ChatOpenAI
 
-from evidence import (fit_document, sig_numbers as _sig_numbers,
+from evidence import (fit_document, pick_units, sig_numbers as _sig_numbers,
                       unsourced_numbers as _unsourced_numbers)
 from deliberation import (
     N_PERSONAS,
@@ -5600,6 +5601,11 @@ def _plain_agent(app: FastAPI):
     return create_react_agent(_chat_llm_of(app), [], prompt=_loop_fit_prompt)
 
 
+def _turn_bind(tools: list) -> list:
+    """고른 게이트웨이 도구 뒤에 이 턴의 서버 도구를 덧붙인다 — PC 폴더(local_*) · 붙인 큰 문서의 조각 읽기(doc_read)."""
+    return [*_local_folder.bind(tools), *([_DOC_READ] if _turn_docs.get() else [])]
+
+
 async def _agent_for(app: FastAPI, groups: list[str], pinned: list[str] | None = None,
                      query: str = "", sources: list[str] | None = None, user: str = "",
                      user_pat: str = "", first: list[str] | None = None,
@@ -5650,6 +5656,7 @@ async def _agent_for(app: FastAPI, groups: list[str], pinned: list[str] | None =
            bool(allow_panels),
            *((_claude_key_slot(),) if _turn_claude.get() is not None else ()),
            *_local_folder.key_slot(),
+           *((("docs",),) if _turn_docs.get() else ()),      # 큰 문서가 붙은 턴만 doc_read 를 묶는다(_turn_bind)
            hashlib.sha256((user_pat or "").encode()).hexdigest()[:16])
     # 스냅샷 폴백도 표지별로 — 섞이면 같은 구멍이다. 입구 쌍도 든다 — 없으면 입구를 켠 뒤 게이트웨이가 불통일 때 켜기 전에 지은(표지 없는) 묶음이
     # 규칙 ⑧ 과 함께 돌았다(반대 검토 11-02 — HWAXPortal docs/ontology-first OF-24). 입구가 다를 때 지은 스냅샷은 쓰지 않는다(그 턴은 도구 없이 돈다).
@@ -5668,7 +5675,7 @@ async def _agent_for(app: FastAPI, groups: list[str], pinned: list[str] | None =
         tools = await _aio.to_thread(_select_tools, list(hit._hwax_raw), query, pinned, first, core_names, prefer)
         names = tuple(getattr(t, "name", "") for t in tools)
         if names != hit._hwax_tools:
-            agent = create_react_agent(_turn_chat_llm(app), _local_folder.bind(tools), prompt=_loop_fit_prompt)
+            agent = create_react_agent(_turn_chat_llm(app), _turn_bind(tools), prompt=_loop_fit_prompt)
             agent._hwax_tools, agent._hwax_raw = names, hit._hwax_raw
             agent._hwax_at = getattr(hit, "_hwax_at", time.time())     # 원본 목록을 받은 때 — 수명은 그때부터 센다
             cache.pop(key)
@@ -5766,7 +5773,7 @@ async def _agent_for(app: FastAPI, groups: list[str], pinned: list[str] | None =
         # 안에서 줄인다 — pre_model_hook 은 별도 노드라 왕복마다 그래프 단계를 하나 더 쓴다(AGENT_RECURSION_LIMIT 주석).
         # PC 폴더를 연 턴은 고른 게이트웨이 도구 뒤에 local_* 를 덧붙인다(_local_folder.bind — 게이트웨이와 상관없이, 도구를 못 받은 턴에도). 아래
         # _hwax_tools 는 게이트웨이 몫만 적는다 — HA-01 의 '잘라 만든 에이전트' 판정(원본 수 > 묶인 수)과 '분야 도구 우선 바인딩' 칩이 그 수를 본다.
-        agent = create_react_agent(_turn_chat_llm(app), _local_folder.bind(tools), prompt=_loop_fit_prompt)   # 챗 전용 LLM(있으면) · Claude 턴은 Claude
+        agent = create_react_agent(_turn_chat_llm(app), _turn_bind(tools), prompt=_loop_fit_prompt)   # 챗 전용 LLM(있으면) · Claude 턴은 Claude
         # 실제로 묶인 도구 이름을 달아 둔다. 호출부가 "N종 우선 바인딩" 같은 말을 하려면
         # **묶인 것**을 알아야 하는데, prefer 는 그룹 필터 없는 /tools-map(465종)에서 뽑은
         # 이름이라 그 사용자에게 없는 도구가 섞일 수 있다(CAEG 헤더로는 8종만 온다).
@@ -6504,7 +6511,61 @@ def _doc_total_chars(documents=None, history_tokens: int = 0) -> int:
 
 
 
-def _doc_block(documents, history_tokens: int = 0, budget_tokens: int = 0) -> str:
+# 큰 문서는 물음에 맞는 조각만 — 붙인 문서는 발화마다 전문이 다시 실린다(이력이 아니라 이번 발화에 실려 프롬프트 캐시도 다음 턴에 못 쓴다).
+# 한 턴에 실을 조각 몫(토큰, 붙인 문서 모두 합쳐). 문서가 제 몫의 두 배를 넘을 때만 고른다. 0 이면 종전대로 전문이다.
+DOC_PICK_TOKENS = int(os.environ.get("DOC_PICK_TOKENS", "0"))
+# 통째로 봐야 하는 일 — 고르지 않는다. 여기 없는 막연한 말('이 문서 어때')은 pick_units 가 낱말의 무게로 거른다.
+_DOC_WHOLE_RE = re.compile(r"요약|정리|전체|전반|전부|모두|모든|검토|번역|나열|목록|결론|summar|review|translat|whole", re.I)
+_DOC_AT_RE = re.compile(r"(\d+)\s*(?:번째|번)?\s*(?:슬라이드|쪽|페이지)|(?:슬라이드|페이지)\s*(\d+)")
+_turn_docs: contextvars.ContextVar = contextvars.ContextVar("turn_docs", default=None)     # 이 턴의 큰 문서(doc_read 가 읽는 전문) · 실은 글
+
+
+def _doc_terms(s: str) -> set:
+    """글에서 조각을 고를 낱말 — 심의 정규화(_terms — 조사 제거. [s.7] 은 's.7' 로 남는다)에 '슬라이드 7' · '7쪽' 을 표지로 더한다."""
+    out = {t.strip(".-") for t in _delib_engine._terms(s)}
+    return {t for t in out if len(t) > 1 and t not in _TOOL_STOP} | {f"{k}.{a or b}" for a, b in _DOC_AT_RE.findall(s or "") for k in "sp"}
+
+
+def _doc_asks(message: str, history) -> list:
+    """조각을 고를 실마리 — [이번 발화, 앞 발화 + 직전 답이 짚은 표지, 그 앞 발화]의 낱말. 통째로 봐야 하는 말이면 [](전문을 싣는다)."""
+    if _DOC_WHOLE_RE.search(message or ""):
+        return []
+    hist = [h for h in history or [] if isinstance(h, dict)]
+    past = [str(h.get("content") or "") for h in hist if h.get("role") == "user"][:-3:-1]
+    last = next((str(h.get("content") or "") for h in reversed(hist) if h.get("role") == "assistant"), "")
+    asks = [_doc_terms(message), *(set() if _DOC_WHOLE_RE.search(q) else _doc_terms(q) for q in past)]
+    if len(asks) > 1:
+        asks[1] = asks[1] | {f"{a}.{b}" for a, b in re.findall(r"\[([spc])\.(\d+)\]", last)}
+    return asks if any(asks) else []
+
+
+def _doc_pick_share(documents) -> int:
+    """문서 하나의 조각 몫(토큰) — 꺼졌거나 제 몫의 두 배를 넘는 문서가 없으면 0. 물음과 상관없이 문서만 본다(대화 내내 같은 값 — 도구 목록이 턴마다
+    바뀌면 접두 캐시가 깨진다)."""
+    docs = [d for d in documents or [] if isinstance(d, dict) and str(d.get("text") or "").strip()][:DOC_MAX_FILES]
+    share = max(2000, DOC_PICK_TOKENS // len(docs)) if docs and DOC_PICK_TOKENS > 0 else 0
+    return share if share and any(_est_tokens(str(d["text"])) > 2 * share for d in docs) else 0
+
+
+async def _doc_read(units: list[str] | None = None, find: str = "", doc: int = 1, whole: bool = False) -> str:
+    docs = (_turn_docs.get() or {}).get("docs") or []
+    if not 0 < doc <= len(docs):
+        return f"{_TOOL_FAIL_MARK} 문서 {doc} 이 없다 — 이 턴에 붙은 문서는 {len(docs)}건이다"
+    text = str(docs[doc - 1]["text"])
+    room = _chars_for_tokens(text, _doc_budget_tokens(_hist_budget_tokens(True)) // len(docs))      # 이력이 제 몫을 다 써도 창에 드는 양
+    if whole:
+        return fit_document(text, room, DOC_HEAD_RATIO)[0]
+    got = pick_units(text, _chars_for_tokens(text, max(2000, DOC_PICK_TOKENS // len(docs))), [_doc_terms(" ".join([*(units or []), find]))], sure=0)
+    return got[0][got[0].index("\n\n## [") + 2:][:room] if got else "맞는 조각이 없다 — 차례의 번호(예: c.12)로 다시 불러라"
+
+
+_DOC_READ = StructuredTool.from_function(
+    coroutine=_doc_read, name="doc_read",
+    description="사용자가 이 대화에 붙인 큰 문서에서 지금 실리지 않은 조각의 글을 읽는다. units 는 차례의 번호(예: [\"c.12\", \"c.13\"]), find 는 찾을 "
+                "낱말, doc 은 문서 번호(1 부터). 문서 전체를 봐야 하는 일(목록 · 비교 · 앞뒤 확인)이면 whole=true.")
+
+
+def _doc_block(documents, history_tokens: int = 0, budget_tokens: int = 0, asks: list | None = None) -> str:
     """붙인 문서를 시스템 프롬프트에 실을 블록으로.
 
     세 갈래(첫 호출·재시도·강제 도구호출)가 모두 sys_prompt 를 공유하므로 여기 실으면
@@ -6522,11 +6583,13 @@ def _doc_block(documents, history_tokens: int = 0, budget_tokens: int = 0) -> st
                                or "가나다", budget_tokens)
              if budget_tokens > 0 else _doc_total_chars(docs, max(0, history_tokens)))
     share = max(2000, total // len(docs))
+    pick = _doc_pick_share(docs) if asks else 0
     parts = []
     for i, d in enumerate(docs, start=1):
         name = str(d.get("name") or f"문서{i}")[:260]
         text = str(d.get("text") or "")
-        body, note = fit_document(text, share, DOC_HEAD_RATIO)
+        got = pick_units(text, _chars_for_tokens(text, pick), asks) if pick and _est_tokens(text) > 2 * pick else None
+        body, note = got if got and len(got[0]) <= share else fit_document(text, share, DOC_HEAD_RATIO)
         head = f"[문서 {i}/{len(docs)} · {name} · {len(text):,}자"
         head += f" — {note}]" if note else "]"
         parts.append(head + "\n" + body)
@@ -6535,8 +6598,13 @@ def _doc_block(documents, history_tokens: int = 0, budget_tokens: int = 0) -> st
             "· 수치·날짜·이름을 인용할 때 어디서 왔는지 함께 적어라(예: [s.7], [p.12], 문서 이름).\n"
             "· '앞 N자만 실림' 이라고 적힌 문서는 뒷부분을 못 봤다. 뒷부분이 필요하면 "
             "그렇다고 말하고 사용자에게 해당 구간을 따로 붙여 달라고 하라 — 지어내지 마라.\n"
-            "· 문서 내용과 네 사전 지식이 어긋나면 어긋난다고 말하라. 조용히 덮어쓰지 마라.\n\n"
-            + "\n\n".join(parts))
+            "· 문서 내용과 네 사전 지식이 어긋나면 어긋난다고 말하라. 조용히 덮어쓰지 마라.\n"
+            + ("· [c.N] 은 조각 번호라 사람은 모른다. 인용할 때 그 조각의 제목을 함께 적어라(예: 2.1 화성 [c.7]).\n"
+               if any("\n## [c." in p for p in parts) else "")
+            + ("· '…개만 실림' 이라고 적힌 문서는 차례와 이번 물음에 맞는 조각만 있다. 답이 다른 조각에 있을 것 같으면 답하기 전에 doc_read(units 에 차례의 "
+               "번호, 또는 find 에 낱말)로 읽고, 문서 전체를 봐야 하는 일이면 doc_read(whole=true)로 읽어라. 읽지 않은 조각을 '없다' 고 말하지 마라.\n"
+               if any("개만 실림]" in p.split("\n", 1)[0] for p in parts) else "")
+            + "\n" + "\n\n".join(parts))
 
 
 def _doc_status(docs_block: str, n: int, hist_tokens: int) -> str:
@@ -6544,6 +6612,9 @@ def _doc_status(docs_block: str, n: int, hist_tokens: int) -> str:
     낱장 표지가 없어 **앞부분만** 실은 경우(fit_document 의 '앞 N자만 실림')는 화면에 아무 말이 없었다."""
     step = f"붙인 문서 {n}건을 읽습니다"
     # 문서 머리줄의 표식으로 가른다 — 규율 문구에도 '앞 N자만 실림' 이 글자 그대로 있어 낱말만 찾으면 늘 참이다.
+    pick = re.search(r"자 — (낱장 \d+개 가운데 물음에 맞는 \d+개)만 실림\]", docs_block)
+    if pick:
+        return step + f" — 길어서 {pick.group(1)}만 실었습니다(모자라면 모델이 더 읽습니다)"
     mid, head = "⋯ 가운데" in docs_block, bool(re.search(r"자 — 앞 [\d,]+자만 실림", docs_block))
     if mid or head:
         # 대화가 길어 자리가 없는 것인지, 문서 자체가 긴 것인지 구분해 준다 —
@@ -7476,7 +7547,8 @@ def _self_check_messages(req: ChatRequest, draft: str, calls: list, outputs: lis
     room -= _est_tokens_all(q)
     res_need = sum(_est_tokens_all(o) + _SC_RES_HEAD for o in outputs) if calls else 0
     docs = [d for d in (req.documents or []) if isinstance(d, dict) and str(d.get("text") or "").strip()]
-    dtext = "\n\n".join(f"── {str(d.get('name') or '문서')[:200]} ──\n{d.get('text')}" for d in docs)
+    dtext = ((_turn_docs.get() or {}).get("shown")
+             or "\n\n".join(f"── {str(d.get('name') or '문서')[:200]} ──\n{d.get('text')}" for d in docs))
     hist = _history_messages(req.history)[-8:]
     cap = _sc_shares({"res": res_need, "doc": _est_tokens_all(dtext),
                       "hist": sum(_est_tokens_all(f"어시스턴트: {c}") for _r, c in hist)}, room)
@@ -8126,6 +8198,8 @@ async def _agent_stream_turn(app: FastAPI, req: ChatRequest, box: dict | None = 
                 prefer = _seat_tool_prefer(_names, persona, _sel_q, _PERSONA_PREFER_N)
                 # 연결 표(personas)가 골랐을 것을 적기만 한다 — prefer 는 그대로다(design-e5 E5-4 그림자)
                 _persona_shadow_tools(agent_key, persona, _sel_q, _names, prefer)
+        _turn_docs.set({"docs": [d for d in req.documents if isinstance(d, dict) and str(d.get("text") or "").strip()][:DOC_MAX_FILES]}
+                       if _doc_pick_share(req.documents) else None)
         agent = await _agent_for(app, req.groups, pinned, _sel_q, req.search_sources,
                                  req.user_email, req.user_pat, first,
                                  # 앱 하나를 통째로 핀한 턴이면 상시 예약을 안내대 4개로 줄인다.
@@ -8380,7 +8454,9 @@ async def _agent_stream_turn(app: FastAPI, req: ChatRequest, box: dict | None = 
                                    "knob": "HIST_CTX_SHARE_SOLO·HIST_CTX_SHARE(이력 몫)"})
         # 글 전체로 잰다 — 앞 20,000자 표본(_est_tokens)은 압축본·영문 로그가 머리인 한국어 이력을 3분의 1 로 센다.
         _hist_tokens = _est_tokens_all("".join(c for _, c in _hist_msgs))
-        _docs = _doc_block(req.documents, _hist_tokens)
+        _docs = _doc_block(req.documents, _hist_tokens, asks=_doc_asks(req.message, req.history))
+        if "개만 실림]" in _docs and _turn_docs.get():
+            _turn_docs.get()["shown"] = _docs[_docs.index("[문서 1/"):]      # 검토자도 같은 글을 본다(전문을 한 번 더 싣지 않는다)
         if _docs:
             turn_notes += _docs
             yield _sse("status", {"step": _doc_status(_docs, min(len(req.documents), DOC_MAX_FILES),

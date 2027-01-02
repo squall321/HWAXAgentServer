@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 
 # ⚠ 뒤 경계를 `(?!\w)` 로 두면 **한글 단위가 붙은 수치를 통째로 놓친다** — 한국어 답변은
@@ -211,8 +212,8 @@ def derived_from(norm: str, bases: list) -> dict | None:
 
 
 # ── 긴 문서를 예산에 맞추기 ──────────────────────────────────────────────────
-# 추출기가 낱장마다 붙이는 표지 — '## [s.12]'(슬라이드) / '## [p.34]'(쪽).
-_DOC_UNIT_RE = re.compile(r"^## \[([sp])\.(\d+)\]", re.M)
+# 추출기가 낱장마다 붙이는 표지 — '## [s.12]'(슬라이드) / '## [p.34]'(쪽) / '## [c.7]'(DocForge 가 Word 절 · Excel 시트를 나눈 조각).
+_DOC_UNIT_RE = re.compile(r"^## \[([spc])\.(\d+)\]", re.M)
 
 
 def fit_document(text: str, budget: int, head_ratio: float = 0.6) -> tuple:
@@ -256,3 +257,52 @@ def fit_document(text: str, budget: int, head_ratio: float = 0.6) -> tuple:
             "이 구간의 내용을 묻거든 '못 봤다' 고 말하고 그 부분만 따로 붙여 달라고 하라 — "
             "추측으로 메우지 마라]\n\n")
     return text[:starts[hi]] + note + text[starts[lo]:], f"{dropped} {lo - hi}낱장이 빠짐"
+
+
+def pick_units(text: str, budget: int, asks: list, sure: int = 2) -> tuple | None:
+    """긴 문서에서 **물음에 맞는 낱장만** 문서 차례대로 — (글, 표식). 첫 표지 앞(머리말 · 차례)은 늘 싣고 budget(자)은 낱장에만 쓴다.
+
+    asks 는 물음마다의 낱말 집합(이번 발화가 맨 앞, 뒤는 앞 발화)이고 's.7' 같은 표지가 들어 있으면 그 낱장이 맨 먼저다. 이번 물음이 몫의 60% 를 먼저 쓰고
+    앞 물음이 나머지를 쓴다 — '그 표는?' 처럼 낱말이 없는 되물음에는 앞 물음 때 본 낱장이 다시 실린다. 점수는 낱말마다 드문 정도 × 나온 수(포화)이고, 낱장
+    절반 넘게 나오는 말은 낱장을 가르지 못해 세지 않는다.
+    물음이 막연하면 None — 부르는 쪽이 fit_document 로 간다. 한 낱장에 모인 낱말의 무게(한글은 글자 수 − 1, 영문 · 숫자는 글자 수)가 어느 물음에서도 sure 에
+    못 미치면 막연한 것이다('이 문서 어때' 의 '어때' 는 1, '유리전이온도' 는 5). 표지가 넷 미만이어도 None."""
+    marks = list(_DOC_UNIT_RE.finditer(text))
+    if len(marks) < 4:
+        return None
+    n, starts = len(marks), [m.start() for m in marks] + [len(text)]
+    labels = [f"{m.group(1)}.{m.group(2)}" for m in marks]
+    low = [text[a:b].lower() for a, b in zip(starts, starts[1:])]
+
+    def rank(terms) -> tuple:
+        score, heft = [99.0 * (x in terms) for x in labels], [sure * (x in terms) for x in labels]
+        for t in set(terms) - set(labels):
+            cnt = [p.count(t) for p in low]
+            df = n - cnt.count(0)
+            if 0 < df <= max(2, n // 2):
+                w = math.log((n + 1) / (df + 1)) + 1.0
+                score = [s + w * 2 * c / (c + 1) for s, c in zip(score, cnt)]
+                heft = [h + (len(t) - ("가" <= t[0] <= "힣")) * (c > 0) for h, c in zip(heft, cnt)]
+        return [i for i in sorted(range(n), key=lambda i: (-score[i], i)) if score[i] > 0], max(heft)
+
+    ranks = [rank(t) for t in asks]
+    if max((h for _, h in ranks), default=0) < sure:
+        return None
+    now, before = ranks[0][0], [i for r, _ in ranks[1:] for i in r]
+    keep: set = set()
+    used = 0
+    for order, cap in ((now, int(budget * 0.6) if before else budget), (before, budget), (now, budget)):
+        for i in order:
+            size = starts[i + 1] - starts[i]
+            if i not in keep and (used + size <= cap or not keep):      # 맨 먼저 고른 것은 몫보다 커도 싣는다(부르는 쪽이 천장을 본다)
+                keep.add(i)
+                used += size
+    if not keep:
+        return None
+    on = sorted(keep)
+    head = text[:starts[0]]
+    if not re.search(rf"(?<![\w.]){re.escape(labels[-1])}(?!\d)", head):      # 차례가 없는 글(PC 도우미 · 옛 변환) — 표지 줄로 만들어 준다
+        head += "차례\n" + "\n".join(text[a:a + 90].split("\n", 1)[0][3:] for a in starts[:-1]) + "\n\n"
+    note = f"낱장 {n}개 가운데 물음에 맞는 {len(on)}개만 실림"
+    return (head + f"[{note}: {' · '.join(labels[i] for i in on)}]\n\n"
+            + "".join(text[starts[i]:starts[i + 1]] for i in on), note)
